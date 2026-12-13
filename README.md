@@ -8,7 +8,10 @@ repository's backend turns that real call into a live, persisted record on
 the CLINOVA Command dashboard — in real time, surviving a page refresh.
 
 > **Evaluator quick links:** [Architecture](#architecture) ·
+> [Call lifecycle](#call-lifecycle) ·
 > [What's real vs. simulated](#whats-real-vs-simulated) ·
+> [Round 2 summary](#round-2--what-was-built) ·
+> [Round 3 plan](#round-3--whats-next) ·
 > [Run it locally](#running-locally) ·
 > [Docker](#docker) · [Deployment](#deployment) ·
 > [Full docs](#documentation)
@@ -42,26 +45,88 @@ an honest accounting of what is live versus what remains a frontend demo.
 
 ## Architecture
 
-```
-Patient phone → Twilio (imported number) → Vapi (CLINOVA Reception)
-             → POST /api/vapi/webhook   (Cloud Run, Bearer-token auth)
-             → Firestore (call sessions + event history)
-             → Socket.IO broadcast
-             → CLINOVA Command dashboard (browser)
-```
+```mermaid
+flowchart TB
+    subgraph Caller["Patient"]
+        Phone["Real phone call"]
+    end
 
-Full diagrams: [`diagrams/architecture.mmd`](./diagrams/architecture.mmd)
-(system topology) and [`diagrams/call-lifecycle.mmd`](./diagrams/call-lifecycle.mmd)
-(step-by-step call sequence). Render them at
-[mermaid.live](https://mermaid.live) or with any Mermaid-compatible
-Markdown viewer.
+    subgraph Telephony["Telephony + Voice AI (reused, not rebuilt)"]
+        Twilio["Twilio imported number"]
+        Vapi["Vapi - CLINOVA Reception assistant"]
+    end
+
+    subgraph CloudRun["Google Cloud Run - single service: clinova"]
+        direction TB
+        Express["Express app\n(serves built frontend + REST API)"]
+        Webhook["POST /api/vapi/webhook\nBearer-token authenticated"]
+        Socket["Socket.IO server\n(same HTTP server)"]
+        Express --- Webhook
+        Express --- Socket
+    end
+
+    subgraph GCP["Other GCP services"]
+        Firestore[("Firestore\nclinova_call_sessions\nclinova_call_events")]
+        SecretMgr["Secret Manager\nclinova-vapi-webhook-token"]
+        ArtifactReg["Artifact Registry\nclinova-images"]
+    end
+
+    subgraph Browser["CLINOVA Command - evaluator's browser"]
+        Dashboard["Call Centre dashboard\n(Live Calls panel)"]
+    end
+
+    Phone --> Twilio --> Vapi
+    Vapi -- "server webhook events" --> Webhook
+    Webhook -- "idempotent upsert" --> Firestore
+    Webhook -- "broadcast" --> Socket
+    Socket -- "WebSocket events" --> Dashboard
+    Dashboard -- "REST recovery on\nload + reconnect" --> Express
+    Express -- "read" --> Firestore
+    CloudRun -. "reads at deploy/startup" .-> SecretMgr
+    ArtifactReg -. "image pulled by Cloud Run" .-> CloudRun
+```
 
 The frontend and backend are deployed as **one Cloud Run service** — the
 same Express process serves the built frontend's static files (with an SPA
 fallback so client-side routes survive a refresh), the REST API, the Vapi
-webhook, and the Socket.IO server. See
-[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for the full reasoning and
-component breakdown.
+webhook, and the Socket.IO server.
+
+### Call lifecycle
+
+```mermaid
+sequenceDiagram
+    participant P as Patient (phone)
+    participant V as Vapi (CLINOVA Reception)
+    participant B as CLINOVA Backend (Cloud Run)
+    participant F as Firestore
+    participant D as CLINOVA Command (browser)
+
+    P->>V: Calls, via Twilio
+    V->>B: status-update: ringing
+    B->>F: upsertCallSession (idempotent)
+    B-->>D: clinova:call:incoming
+    V->>B: status-update: in-progress
+    B-->>D: clinova:call:active
+    loop conversation
+        V->>B: transcript (partial/final, deduplicated)
+        B-->>D: clinova:transcript:updated
+    end
+    V->>B: status-update: ended
+    B->>F: status = completed (terminal-protected)
+    B-->>D: clinova:call:completed
+    V->>B: end-of-call-report (enriches same session)
+    D->>B: GET /api/calls (on load/reconnect)
+    Note over D: Survives a refresh - Firestore is the source of truth.
+```
+
+Full diagrams (including the state machine for call status transitions):
+[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and
+[`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md). Mermaid source files
+for both diagrams above:
+[`diagrams/architecture.mmd`](./diagrams/architecture.mmd),
+[`diagrams/call-lifecycle.mmd`](./diagrams/call-lifecycle.mmd). GitHub
+renders the `mermaid` code blocks above automatically; the raw `.mmd`
+files can also be rendered at [mermaid.live](https://mermaid.live).
 
 ## What's real vs. simulated
 
@@ -72,6 +137,33 @@ component breakdown.
 | Hospital onboarding, AirGent deployment config, Spatial Studio, patient app | Frontend-only demo, `localStorage`-backed. Not connected to any backend. |
 | Mobile spatial mapping page (`/spatial-map/:token`) | Exists and works as a manual-waypoint + camera-preview page, but nothing currently generates a link/QR code to it from the desktop Spatial Studio. Not a working "AR Pathway Studio" yet — a known, documented gap. |
 | AirGent department/zone assignment UI | The data model supports it (`assignedDepartmentIds`, `assignedZoneIds`); no UI exists yet to set it during onboarding. |
+
+## Round 2 — what was built
+
+Round 1 delivered the full frontend-only prototype. Round 2's scope was
+deliberately narrow: take one real, demonstrable flow — a phone call
+through the existing Vapi/Twilio setup — and make it actually work end to
+end, with real persistence and real-time delivery, instead of adding more
+frontend surface area.
+
+- A minimal Express + Socket.IO backend receiving real Vapi webhook events.
+- Idempotent, out-of-order-protected Firestore persistence (full state
+  machine: [`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md)).
+- Real-time delivery to a new "Live Calls" panel in CLINOVA Command,
+  explicitly separate from the existing simulator.
+- Dockerized and deployed to Cloud Run with least-privilege IAM.
+
+Full write-up, including exactly what was verified and how:
+[`docs/ROUND2_SUMMARY.md`](./docs/ROUND2_SUMMARY.md).
+
+## Round 3 — what's next
+
+In priority order: complete the real-phone-call verification (the one
+remaining step that needs a human to configure Vapi's dashboard and dial
+the number), then photo-based AirGent deployment, then the AR Pathway
+Studio (QR/link generation + WebXR support for the existing mobile mapping
+page), then multi-instance realtime if usage ever requires it. Full
+reasoning and complexity notes for each: [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md).
 
 ## Tech stack
 
@@ -161,11 +253,14 @@ backend. Full steps: [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md).
 
 | Doc | Covers |
 |---|---|
-| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System design, component responsibilities, data model, what's real vs. simulated. |
+| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System design, component responsibilities, data model, embedded architecture/sequence diagrams, what's real vs. simulated. |
+| [`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md) | The call-session status state diagram and the reliability rules (idempotency, out-of-order protection) behind it. |
 | [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md) | Webhook endpoint, Vapi dashboard setup, events handled, security, troubleshooting. |
 | [`docs/DOCKER.md`](./docs/DOCKER.md) | Build, run, and verify the container locally. |
 | [`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md) | Full `gcloud` deployment walkthrough, IAM, cost notes. |
 | [`docs/ROUND2_DEMO_RUNBOOK.md`](./docs/ROUND2_DEMO_RUNBOOK.md) | The exact checklist for a live demo, including the real-phone-call test. |
+| [`docs/ROUND2_SUMMARY.md`](./docs/ROUND2_SUMMARY.md) | What was actually built and verified in Round 2, with evidence. |
+| [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md) | What's planned next, in priority order, with real complexity notes. |
 
 ## Project structure
 
@@ -185,8 +280,8 @@ CLINOVA_LANDING/
 │   ├── src/services/          # Firestore, Socket.IO broadcast, hospital resolution
 │   ├── src/types/             # Vapi payload types, internal call-session model
 │   └── scripts/               # Smoke/lifecycle/Socket.IO verification scripts
-├── docs/                       # Architecture, Vapi setup, Docker, GCP, demo runbook
-├── diagrams/                   # Mermaid source for the architecture and sequence diagrams
+├── docs/                       # Architecture, state machine, Vapi setup, Docker, GCP, demo runbook, Round 2/3 writeups
+├── diagrams/                   # Mermaid source for the diagrams embedded in README.md and docs/
 ├── Dockerfile                  # Multi-stage build: frontend + backend → one runtime image
 └── docker-compose.yml           # Local development convenience
 ```
@@ -205,3 +300,6 @@ CLINOVA_LANDING/
   mobile mapping page itself exists.
 - Department/zone assignment during AirGent onboarding has no UI yet,
   though the underlying data model supports it.
+
+See [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md) for how these are
+prioritised and what closing each one actually involves.

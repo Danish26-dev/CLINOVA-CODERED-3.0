@@ -30,21 +30,108 @@ product would likely split them.
 
 ## Request flow
 
-See [`diagrams/architecture.mmd`](../diagrams/architecture.mmd) for the full
-diagram. In short:
+```mermaid
+flowchart TB
+    subgraph Caller["Patient"]
+        Phone["Real phone call"]
+    end
 
-```
-Patient phone → Twilio (imported number, unchanged)
-             → Vapi (CLINOVA Reception assistant, unchanged)
-             → POST /api/vapi/webhook  (Cloud Run, Bearer-token authenticated)
-             → Firestore (clinova_call_sessions, clinova_call_events)
-             → Socket.IO broadcast
-             → CLINOVA Command dashboard (browser)
+    subgraph Telephony["Telephony + Voice AI (reused, not rebuilt)"]
+        Twilio["Twilio imported number"]
+        Vapi["Vapi - CLINOVA Reception assistant"]
+    end
+
+    subgraph CloudRun["Google Cloud Run - single service: clinova"]
+        direction TB
+        Express["Express app\n(serves built frontend + REST API)"]
+        Webhook["POST /api/vapi/webhook\nBearer-token authenticated"]
+        Socket["Socket.IO server\n(same HTTP server)"]
+        Express --- Webhook
+        Express --- Socket
+    end
+
+    subgraph GCP["Other GCP services"]
+        Firestore[("Firestore\nclinova_call_sessions\nclinova_call_events")]
+        SecretMgr["Secret Manager\nclinova-vapi-webhook-token"]
+        ArtifactReg["Artifact Registry\nclinova-images"]
+    end
+
+    subgraph Browser["CLINOVA Command - evaluator's browser"]
+        Dashboard["Call Centre dashboard\n(Live Calls panel)"]
+    end
+
+    Phone --> Twilio --> Vapi
+    Vapi -- "server webhook events\nstatus-update / transcript /\nend-of-call-report" --> Webhook
+    Webhook -- "idempotent upsert" --> Firestore
+    Webhook -- "broadcast" --> Socket
+    Socket -- "WebSocket\nclinova:call:* events" --> Dashboard
+    Dashboard -- "REST recovery on\nload + reconnect" --> Express
+    Express -- "read" --> Firestore
+    CloudRun -. "runtime service account\nreads at deploy/startup" .-> SecretMgr
+    ArtifactReg -. "image pulled by Cloud Run" .-> CloudRun
 ```
 
 The dashboard also calls `GET /api/calls` / `GET /api/calls/active` on load
 and on every Socket.IO reconnect, so call history survives a page refresh —
 it never depends on in-memory state alone.
+
+Source for this diagram: [`diagrams/architecture.mmd`](../diagrams/architecture.mmd).
+
+## Call lifecycle, step by step
+
+```mermaid
+sequenceDiagram
+    participant P as Patient (phone)
+    participant T as Twilio
+    participant V as Vapi (CLINOVA Reception)
+    participant B as CLINOVA Backend (Cloud Run)
+    participant F as Firestore
+    participant D as CLINOVA Command (browser)
+
+    P->>T: Calls imported number
+    T->>V: Connects call
+    V->>B: POST /api/vapi/webhook (status-update: ringing)
+    B->>B: Verify Bearer token
+    B->>F: upsertCallSession (idempotent, keyed on call.id)
+    B-->>D: Socket.IO: clinova:call:incoming
+    D->>D: Show incoming call, masked number
+
+    V->>B: status-update: in-progress
+    B->>F: upsertCallSession (status)
+    B-->>D: clinova:call:active
+
+    loop During conversation
+        V->>B: transcript (partial/final)
+        B->>F: merge transcript (dedupe partials)
+        B-->>D: clinova:transcript:updated
+        V->>B: speech-update
+        B-->>D: clinova:assistant:speaking
+    end
+
+    P->>T: Hangs up
+    V->>B: status-update: ended
+    B->>F: upsertCallSession (status: completed, terminal-protected)
+    B-->>D: clinova:call:completed
+
+    V->>B: end-of-call-report (duration, summary, cost)
+    Note over B,F: Enriches the SAME session - never creates a second one.
+    B->>F: upsertCallSession (duration, summary, endedReason)
+    B-->>D: clinova:call:completed (enriched)
+
+    D->>B: GET /api/calls (on load / reconnect)
+    B->>F: query recent + active sessions
+    F-->>B: call history
+    B-->>D: sessions[]
+    Note over D: Dashboard survives a refresh - Firestore is the source of truth, not in-memory state.
+```
+
+Source: [`diagrams/call-lifecycle.mmd`](../diagrams/call-lifecycle.mmd).
+
+## Call session states
+
+See [`STATE_MACHINE.md`](./STATE_MACHINE.md) for the full state diagram and
+the reliability rules (idempotency, out-of-order protection, transcript
+deduplication) that back it.
 
 ## Backend components
 
@@ -74,7 +161,14 @@ Two Firestore collections, both documented in full in
 
 | Area | Status |
 |---|---|
-| Vapi webhook → Firestore → Socket.IO → dashboard | **Real.** Verified against the real Vapi/Twilio flow once connected (see the Round 2 demo runbook for the exact test performed). |
+| Vapi webhook → Firestore → Socket.IO → dashboard | **Real.** Automated webhook/lifecycle/Socket.IO verification passed against the live deployment (see [`ROUND2_SUMMARY.md`](./ROUND2_SUMMARY.md#verification-evidence)); the real phone-call test itself is the one remaining step — see [`ROUND2_DEMO_RUNBOOK.md`](./ROUND2_DEMO_RUNBOOK.md). |
 | Call Centre "Simulator" panel | Frontend-only, `localStorage`-backed, explicitly labelled `SIMULATOR`. Unchanged from before the backend existed. |
 | Hospital onboarding, AirGent deployment, Spatial Studio, patient app | Frontend-only demonstration, `localStorage`-backed. Not connected to any backend. |
-| Mobile spatial mapping page (`/spatial-map/:token`) | Exists, but nothing currently generates a link/QR code to it from the desktop Spatial Studio — a known, documented gap, not a working AR Pathway Studio. |
+| Mobile spatial mapping page (`/spatial-map/:token`) | Exists, but nothing currently generates a link/QR code to it from the desktop Spatial Studio — a known, documented gap, not a working AR Pathway Studio. See [`ROUND3_PLAN.md`](./ROUND3_PLAN.md#priority-3--ar-pathway-studio) for the plan to close this. |
+
+## What's next
+
+[`ROUND2_SUMMARY.md`](./ROUND2_SUMMARY.md) documents exactly what was
+built and verified this round, with evidence. [`ROUND3_PLAN.md`](./ROUND3_PLAN.md)
+covers what's planned next, in priority order, with honest complexity
+notes for each item.
