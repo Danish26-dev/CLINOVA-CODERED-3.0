@@ -1,0 +1,38 @@
+flowchart TB
+    subgraph Caller["Patient"]
+        Phone["Real phone call"]
+    end
+
+    subgraph Telephony["Telephony + Voice AI (reused, not rebuilt)"]
+        Twilio["Twilio imported number"]
+        Vapi["Vapi - CLINOVA Reception assistant"]
+    end
+
+    subgraph CloudRun["Google Cloud Run - single service: clinova"]
+        direction TB
+        Express["Express app\n(serves built frontend + REST API)"]
+        Webhook["POST /api/vapi/webhook\nBearer-token authenticated"]
+        Socket["Socket.IO server\n(same HTTP server)"]
+        Express --- Webhook
+        Express --- Socket
+    end
+
+    subgraph GCP["Other GCP services"]
+        Firestore[("Firestore\nclinova_call_sessions\nclinova_call_events")]
+        SecretMgr["Secret Manager\nclinova-vapi-webhook-token"]
+        ArtifactReg["Artifact Registry\nclinova-images"]
+    end
+
+    subgraph Browser["CLINOVA Command - evaluator's browser"]
+        Dashboard["Call Centre dashboard\n(Live Calls panel)"]
+    end
+
+    Phone --> Twilio --> Vapi
+    Vapi -- "server webhook events\nstatus-update / transcript /\nend-of-call-report" --> Webhook
+    Webhook -- "idempotent upsert" --> Firestore
+    Webhook -- "broadcast" --> Socket
+    Socket -- "WebSocket\nclinova:call:* events" --> Dashboard
+    Dashboard -- "REST recovery on\nload + reconnect" --> Express
+    Express -- "read" --> Firestore
+    CloudRun -. "runtime service account\nreads at deploy/startup" .-> SecretMgr
+    ArtifactReg -. "image pulled by Cloud Run" .-> CloudRun

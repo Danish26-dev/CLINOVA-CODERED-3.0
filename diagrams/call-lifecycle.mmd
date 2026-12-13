@@ -1,0 +1,43 @@
+sequenceDiagram
+    participant P as Patient (phone)
+    participant T as Twilio
+    participant V as Vapi (CLINOVA Reception)
+    participant B as CLINOVA Backend (Cloud Run)
+    participant F as Firestore
+    participant D as CLINOVA Command (browser)
+
+    P->>T: Calls imported number
+    T->>V: Connects call
+    V->>B: POST /api/vapi/webhook (status-update: ringing)
+    B->>B: Verify Bearer token
+    B->>F: upsertCallSession (idempotent, keyed on call.id)
+    B-->>D: Socket.IO: clinova:call:incoming
+    D->>D: Show incoming call, masked number
+
+    V->>B: status-update: in-progress
+    B->>F: upsertCallSession (status)
+    B-->>D: clinova:call:active
+
+    loop During conversation
+        V->>B: transcript (partial/final)
+        B->>F: merge transcript (dedupe partials)
+        B-->>D: clinova:transcript:updated
+        V->>B: speech-update
+        B-->>D: clinova:assistant:speaking
+    end
+
+    P->>T: Hangs up
+    V->>B: status-update: ended
+    B->>F: upsertCallSession (status: completed, terminal-protected)
+    B-->>D: clinova:call:completed
+
+    V->>B: end-of-call-report (duration, summary, cost)
+    Note over B,F: Enriches the SAME session - never creates a second one.
+    B->>F: upsertCallSession (duration, summary, endedReason)
+    B-->>D: clinova:call:completed (enriched)
+
+    D->>B: GET /api/calls (on load / reconnect)
+    B->>F: query recent + active sessions
+    F-->>B: call history
+    B-->>D: sessions[]
+    Note over D: Dashboard survives a refresh - Firestore is the source of truth, not in-memory state.
