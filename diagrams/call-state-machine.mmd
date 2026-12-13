@@ -1,0 +1,32 @@
+stateDiagram-v2
+    [*] --> ringing: status-update\n(queued / ringing)
+
+    ringing --> in-progress: status-update\n(in-progress / forwarding)
+    ringing --> failed: hang / provider.failed
+    ringing --> unknown: status-update\n(unrecognised status)
+
+    in-progress --> in-progress: transcript / speech-update\n(no status change)
+    in-progress --> completed: status-update (ended)
+    in-progress --> failed: hang / provider.failed
+    in-progress --> unknown: status-update\n(unrecognised status)
+
+    unknown --> in-progress: status-update\n(in-progress / forwarding)
+    unknown --> completed: status-update (ended)
+    unknown --> failed: hang / provider.failed
+
+    completed --> completed: end-of-call-report\n(enriches summary/duration/cost,\nnever re-triggers this transition)
+
+    note right of completed
+        TERMINAL. A later out-of-order
+        ringing/in-progress event is
+        dropped for the status field.
+        protectTerminalStatus guards this.
+    end note
+
+    note right of failed
+        TERMINAL. Same protection as
+        completed.
+    end note
+
+    completed --> [*]
+    failed --> [*]
