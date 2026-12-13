@@ -1,0 +1,17 @@
+services:
+  clinova:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      - PORT=8080
+    # For local Firestore access without a service-account key file, mount
+    # your gcloud Application Default Credentials read-only into the
+    # container. ${APPDATA} is Windows-specific; on macOS/Linux use
+    # ${HOME}/.config/gcloud instead.
+    volumes:
+      - ${APPDATA}/gcloud:/home/clinova/.config/gcloud:ro
