@@ -1,0 +1,121 @@
+import { Firestore, FieldValue } from "@google-cloud/firestore";
+import type { CallSessionRecord, CallEventRecord, CallStatus } from "../types/call.js";
+import { isTerminalStatus } from "../types/call.js";
+
+const SESSIONS_COLLECTION = "clinova_call_sessions";
+const EVENTS_COLLECTION = "clinova_call_events";
+
+// Lazily constructed so a missing/misconfigured Firestore doesn't crash the
+// whole process at import time — it surfaces as a clear, logged error on the
+// first actual read/write instead, per the "visible failure, not a silent
+// fallback to memory" requirement.
+let firestoreClient: Firestore | null = null;
+let firestoreInitError: Error | null = null;
+
+function getFirestore(): Firestore {
+  if (firestoreClient) return firestoreClient;
+  if (firestoreInitError) throw firestoreInitError;
+  try {
+    // Application Default Credentials — on Cloud Run this is the runtime
+    // service account automatically. Locally, `gcloud auth application-default
+    // login` or GOOGLE_APPLICATION_CREDENTIALS must be set (see docs/DOCKER.md).
+    // Vapi payloads are sparse by nature (many optional fields genuinely
+    // absent depending on message type) — ignore `undefined` rather than
+    // rejecting the whole write, instead of hand-stripping every object.
+    firestoreClient = new Firestore({ ignoreUndefinedProperties: true });
+    return firestoreClient;
+  } catch (err) {
+    firestoreInitError = err instanceof Error ? err : new Error(String(err));
+    throw firestoreInitError;
+  }
+}
+
+export function isFirestoreConfigured(): boolean {
+  try {
+    getFirestore();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Idempotent upsert for a call session. Uses the Vapi call ID as the Firestore
+ * document ID directly, so repeated webhook deliveries for the same call never
+ * create duplicate sessions. Out-of-order protection: once a call has reached
+ * a terminal status (completed/failed), a later event claiming a non-terminal
+ * status (e.g. a delayed "ringing") is ignored for the `status` field only —
+ * other fields (transcript, summary) can still be merged in.
+ */
+export async function upsertCallSession(
+  callId: string,
+  patch: Partial<CallSessionRecord>,
+  options: { protectTerminalStatus?: boolean } = {}
+): Promise<void> {
+  const db = getFirestore();
+  const ref = db.collection(SESSIONS_COLLECTION).doc(callId);
+
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() as CallSessionRecord) : null;
+
+    const next: Partial<CallSessionRecord> = { ...patch };
+
+    if (options.protectTerminalStatus && existing && isTerminalStatus(existing.status) && patch.status && !isTerminalStatus(patch.status)) {
+      // Drop the stale status change — keep everything else in the patch.
+      delete next.status;
+    }
+
+    next.updatedAt = FieldValue.serverTimestamp();
+    if (!existing) {
+      next.createdAt = FieldValue.serverTimestamp();
+    }
+
+    tx.set(ref, next, { merge: true });
+  });
+}
+
+export async function getCallSession(callId: string): Promise<CallSessionRecord | null> {
+  const db = getFirestore();
+  const snap = await db.collection(SESSIONS_COLLECTION).doc(callId).get();
+  if (!snap.exists) return null;
+  return { ...(snap.data() as CallSessionRecord), callId };
+}
+
+export async function listRecentCallSessions(limit = 25): Promise<CallSessionRecord[]> {
+  const db = getFirestore();
+  const snap = await db
+    .collection(SESSIONS_COLLECTION)
+    .orderBy("updatedAt", "desc")
+    .limit(limit)
+    .get();
+  return snap.docs.map((d) => ({ ...(d.data() as CallSessionRecord), callId: d.id }));
+}
+
+export async function listActiveCallSessions(): Promise<CallSessionRecord[]> {
+  const db = getFirestore();
+  const snap = await db
+    .collection(SESSIONS_COLLECTION)
+    .where("status", "in", ["ringing", "in-progress"])
+    .get();
+  return snap.docs.map((d) => ({ ...(d.data() as CallSessionRecord), callId: d.id }));
+}
+
+/**
+ * Records a webhook event for audit/debug history. Deduplicates on
+ * (callId + eventId) where an eventId is derivable (Vapi doesn't always send
+ * one — we synthesise a stable key from type+timestamp when absent, so exact
+ * duplicate deliveries from Vapi's own retry behaviour don't create two rows).
+ */
+export async function recordCallEvent(event: CallEventRecord): Promise<void> {
+  const db = getFirestore();
+  await db.collection(EVENTS_COLLECTION).doc(event.eventId).set(
+    {
+      ...event,
+      receivedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+export type { CallStatus };
