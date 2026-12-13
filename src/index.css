@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+/* =====================================================================
+   CLINOVA DESIGN TOKENS — Midnight Navy x Cobalt Blue x Bright Red
+   Final approved palette. No legacy aliases. Every component in this
+   codebase uses these token names directly.
+   ===================================================================== */
+@theme {
+  --color-midnight-navy: #021861;
+  --color-cobalt-blue: #255DCE;
+  --color-bright-red: #DE1110;
+
+  --color-pure-white: #FFFFFF;
+  --color-soft-white: #F8F9FC;
+  --color-cool-grey: #E5E8EF;
+  --color-body-text: #293247;
+  --color-secondary-text: #6F788B;
+
+  --font-heading: "Manrope", "Geist", system-ui, sans-serif;
+  --font-body: "Inter", "Geist", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  background-color: var(--color-soft-white);
+  color: var(--color-body-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--font-heading);
+  letter-spacing: -0.02em;
+}
+
+.font-mono-clinova {
+  font-family: var(--font-mono);
+}
+
+::selection {
+  background: var(--color-cobalt-blue);
+  color: var(--color-soft-white);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--color-soft-white);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-cool-grey);
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-cobalt-blue);
+}
+
+/* DEMO MODE — unmistakable visual badge used wherever simulated/seeded
+   data is shown, per the product's non-negotiable honesty rule. */
+.demo-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.25rem 0.625rem;
+  border-radius: 999px;
+  background: var(--color-cool-grey);
+  color: var(--color-body-text);
+  border: 1px solid color-mix(in srgb, var(--color-cobalt-blue) 25%, transparent);
+}
