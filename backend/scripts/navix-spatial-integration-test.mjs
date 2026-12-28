@@ -62,9 +62,21 @@ check("wheelchair route with the lift closed returns NO_ROUTE (escalate)", close
 const detour = await route({ destinationId: "DST-F-CARDIOLOGY", blockedEdgeIds: ["E-STAIRS"] });
 check("closing the stairs recalculates via the lift", detour.body?.status === "AVAILABLE" && traversals(detour).includes("ELEVATOR"));
 
-// ---- anchors ----
-const forged = await api("POST", "/anchors/resolve", { payload: "clinova://anchor/cla_doesnotexist000" });
-check("unknown QR anchor is rejected", forged.status === 404);
+// ---- anchors (contract v1.1: the service key routes FROM a scanned code; it cannot read anchors) ----
+check("service key cannot call /anchors/resolve (default-deny)", (await api("POST", "/anchors/resolve", { payload: "clinova://anchor/cla_doesnotexist000" })).status === 403);
+const forged = await api("POST", "/routes/calculate", { hospitalId: H, sourceAnchorCode: "clinova://anchor/cla_doesnotexist000", destinationId: "DST-G-RECEPTION" });
+check("unknown QR code as a route start is rejected", forged.status === 404);
+if (process.env.QR_ANCHORS_FILE) {
+  const { readFileSync } = await import("node:fs");
+  const QR = JSON.parse(readFileSync(process.env.QR_ANCHORS_FILE, "utf8")).anchors;
+  const fromQr = await api("POST", "/routes/calculate", { hospitalId: H, sourceAnchorCode: QR["G-ENTRANCE"].payload, destinationId: "DST-F-CARDIOLOGY" });
+  check("route from a scanned entrance QR starts at the entrance", fromQr.body?.status === "AVAILABLE" && fromQr.body?.start === "G-ENTRANCE");
+  const atDest = await api("POST", "/routes/calculate", { hospitalId: H, sourceAnchorCode: QR["F-CARDIOLOGY"].payload, destinationId: "DST-F-CARDIOLOGY" });
+  check("scanning the destination's own QR means already there", atDest.body?.status === "AVAILABLE" && atDest.body?.start === "F-CARDIOLOGY");
+  check("hospital QR cannot be used for another hospital", (await api("POST", "/routes/calculate", { hospitalId: "SPATIAL-DEMO-HOSPITAL", sourceAnchorCode: QR["G-ENTRANCE"].payload, destinationName: "Reception" })).status === 404);
+}
+const byName = await api("POST", "/routes/calculate", { hospitalId: H, sourceName: "Reception", destinationName: "Dermatology" });
+check("unknown department name returns NOT_FOUND, not a guess", byName.body?.status === "NOT_FOUND");
 
 console.log(`\n${failures === 0 ? "All NAVIX spatial integration checks passed." : `${failures} check(s) failed.`}`);
 process.exit(failures === 0 ? 0 : 1);

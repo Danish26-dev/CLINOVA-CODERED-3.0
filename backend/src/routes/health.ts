@@ -29,7 +29,7 @@ healthRouter.get("/ready", async (_req: Request, res: Response) => {
   const vertexAi = isVertexAiAvailable() ? "configured" : "not_configured";
   // Spatial is optional for readiness: routing degrades to a staff escalation.
   const spatial = await spatialHealth();
-  const spatialEvents = process.env.SPATIAL_EVENT_WEBHOOK_TOKEN ? "configured" : "not_configured";
+  const spatialEvents = process.env.SPATIAL_WEBHOOK_SECRET ? "configured" : "not_configured";
   const ready = firestore === "connected";
   res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",

@@ -2,18 +2,19 @@
 // deployed spatial service: ARRIVA -> NAVIX -> CONSULTA -> SERVIX -> CONTINUA.
 // Also covers the spatial event receiver and Socket.IO delivery.
 //
-//   SMOKE_TEST_BASE_URL=... VAPI_WEBHOOK_BEARER_TOKEN=... SPATIAL_EVENT_WEBHOOK_TOKEN=... \
+//   SMOKE_TEST_BASE_URL=... VAPI_WEBHOOK_BEARER_TOKEN=... SPATIAL_WEBHOOK_SECRET=... \
 //   QR_ANCHORS_FILE=<navix-qr-anchors.json from publish-demo-hospital-map.mjs> \
 //     node scripts/navix-journey-e2e-test.mjs
 import { readFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
 import { io } from "socket.io-client";
 
 const BASE = process.env.SMOKE_TEST_BASE_URL || "http://localhost:8080";
 const VAPI = process.env.VAPI_WEBHOOK_BEARER_TOKEN;
-const HOOK = process.env.SPATIAL_EVENT_WEBHOOK_TOKEN;
+const HOOK = process.env.SPATIAL_WEBHOOK_SECRET;
 const QR = JSON.parse(readFileSync(process.env.QR_ANCHORS_FILE, "utf8")).anchors;
 if (!VAPI || !HOOK) {
-  console.error("Set VAPI_WEBHOOK_BEARER_TOKEN and SPATIAL_EVENT_WEBHOOK_TOKEN.");
+  console.error("Set VAPI_WEBHOOK_BEARER_TOKEN and SPATIAL_WEBHOOK_SECRET.");
   process.exit(1);
 }
 const qr = (nodeId) => QR[nodeId].payload;
@@ -134,12 +135,18 @@ async function main() {
   check("journey visible in CLINOVA Command list", list.some((j) => j.patientId === patientId && j.activeAgent === "CONTINUA"));
   check("unknown hospital rejected", (await staff("GET", "/journeys?hospitalId=OTHER-HOSPITAL")).status === 404);
 
-  // ================= spatial event receiver =================
-  const ev = { seq: 1, eventId: `evt_e2e_${run}`, type: "spatial.route.published", hospitalId: "CLN-HOSP-0001", buildingId: "CLN-MAIN", timestamp: new Date().toISOString(), payload: { mapId: "map_CLN-MAIN", version: 1, token: "must-not-forward" } };
-  const hook = (body, token = HOOK) => http("POST", "/api/spatial/events", { body, headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  check("event webhook rejects a missing token", (await hook(ev, null)).status === 401);
-  check("event webhook rejects a wrong token", (await hook(ev, "wrong")).status === 401);
-  check("event webhook rejects an invalid event", (await hook({ ...ev, type: "spatial.unknown" })).status === 400);
+  // ================= spatial event receiver (webhook contract v1.1, HMAC) =================
+  const ev = { seq: 1, eventId: `evt_e2e_${run}`, version: 1, source: "clinova-spatial-service", type: "spatial.route.published", hospitalId: "CLN-HOSP-0001", buildingId: "CLN-MAIN", timestamp: new Date().toISOString(), payload: { mapId: "map_CLN-MAIN", version: 1, token: "must-not-forward" } };
+  const sign = (raw, ts) => `v1=${createHmac("sha256", HOOK).update(`${ts}.${raw}`).digest("hex")}`;
+  const hook = async (body, { ts = Math.floor(Date.now() / 1000), signature } = {}) => {
+    const raw = JSON.stringify(body);
+    const r = await fetch(`${BASE}/api/spatial/events`, { method: "POST", headers: { "content-type": "application/json", "x-clinova-timestamp": String(ts), "x-clinova-signature": signature ?? sign(raw, ts) }, body: raw });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  check("event webhook rejects an unsigned delivery", (await hook(ev, { signature: "" })).status === 401);
+  check("event webhook rejects a wrong signature", (await hook(ev, { signature: "v1=" + "0".repeat(64) })).status === 401);
+  check("event webhook rejects a replayed (stale) delivery", (await hook(ev, { ts: Math.floor(Date.now() / 1000) - 3600 })).status === 401);
+  check("event webhook rejects an invalid event", (await hook({ ...ev, eventId: `evt_bad_${run}`, type: "not.spatial" })).status === 400);
   const first = await hook(ev);
   check("valid spatial event accepted and forwarded", first.status === 200 && first.body?.forwarded === true);
   check("duplicate delivery is not re-emitted", (await hook(ev)).body?.duplicate === true);
