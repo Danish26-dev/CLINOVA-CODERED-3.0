@@ -38,6 +38,8 @@ export async function runPostCallIntelligence(callId: string): Promise<{ ok: boo
     summaryStatus: "completed",
     intelligence: data as unknown as Record<string, unknown>,
     currentIntent: data.patientIntent,
+    // The transcriber's own detection wins; otherwise use the model's reading.
+    language: session.language ?? data.callerLanguage ?? null,
     // Prefer Vertex AI's structured summary; keep Vapi's own summary if present.
     summary: session.summary ?? data.summary,
   });
@@ -60,6 +62,11 @@ export async function runPostCallIntelligence(callId: string): Promise<{ ok: boo
     metadata: { escalationIndicators: data.escalationIndicators.length, unresolvedQuestions: data.unresolvedQuestions.length },
   });
 
-  broadcast("clinova:call:completed", callId, session.hospitalId, { summary: session.summary ?? data.summary, summaryStatus: "completed", intelligence: data });
+  broadcast("clinova:call:completed", callId, session.hospitalId, {
+    summary: session.summary ?? data.summary,
+    summaryStatus: "completed",
+    intelligence: data,
+    language: session.language ?? data.callerLanguage ?? null,
+  });
   return { ok: true };
 }

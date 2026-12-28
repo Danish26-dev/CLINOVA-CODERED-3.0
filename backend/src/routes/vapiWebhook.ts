@@ -212,7 +212,11 @@ async function handleStatusUpdate(callId: string, hospitalId: string, message: V
 
   await upsertCallSession(callId, patch, { protectTerminalStatus: true });
 
-  const finalStatus = patch.status ?? status;
+  // Broadcast the status Firestore actually holds: a late, out-of-order
+  // "ringing" for a finished call must not reappear on the dashboard as a
+  // new incoming call.
+  const stored = await getCallSession(callId);
+  const finalStatus = stored?.status ?? patch.status ?? status;
   const eventType =
     finalStatus === "ringing" ? "clinova:call:incoming" : finalStatus === "in-progress" ? "clinova:call:active" : finalStatus === "completed" ? "clinova:call:completed" : finalStatus === "failed" ? "clinova:call:failed" : "clinova:call:updated";
   broadcast(eventType, callId, hospitalId, { status: finalStatus, callerNumberMasked: patch.callerNumberMasked, patientId: patch.patientId ?? null, startedAt: patch.startedAt, reason: patch.endedReason });
