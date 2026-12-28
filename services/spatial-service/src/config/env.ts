@@ -26,6 +26,8 @@ export interface Config {
   maxUploadBytes: number;
   walkingSpeedMps: number;
   rateLimitPerMinute: number;
+  /** Failed credential attempts per IP per minute before 429. */
+  authFailureLimitPerMinute: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -64,5 +66,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxUploadBytes: Number(env.SPATIAL_MAX_UPLOAD_BYTES) || 8 * 1024 * 1024,
     walkingSpeedMps: Number(env.SPATIAL_WALKING_SPEED_MPS) || 1.2,
     rateLimitPerMinute: Number(env.SPATIAL_RATE_LIMIT_PER_MINUTE) || 300,
+    authFailureLimitPerMinute: Number(env.SPATIAL_AUTH_FAILURE_LIMIT_PER_MINUTE) || 20,
   };
 }

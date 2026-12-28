@@ -2,7 +2,7 @@ import cors from "cors";
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import { z } from "zod";
 import type { Config } from "./config/env.js";
-import { actorName, assertHospital, assertWriteScope, authenticate, requireKey, requireReviewer, requireWriter } from "./middleware/auth.js";
+import { actorName, assertHospital, assertWriteScope, authenticate, requireKey, requireReviewer, requireWriter, restrictServiceRole } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler, rateLimit, requestLogger } from "./middleware/common.js";
 import {
   AnchorInput, BuildingInput, DestinationInput, DraftInput, EdgeInput, FloorInput, FloorPatch, GraphPatch, LocationInput, MapInput, NodeInput, PathwayInput, PublishInput,
@@ -50,6 +50,13 @@ export function createApp(deps: Deps): Built {
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
   app.use(requestLogger);
+  app.use((_req, res, next) => {
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("referrer-policy", "no-referrer");
+    res.setHeader("strict-transport-security", "max-age=31536000; includeSubDomains");
+    res.setHeader("cache-control", "no-store");
+    next();
+  });
   app.use(cors({ origin: cfg.allowedOrigins, allowedHeaders: ["authorization", "content-type", "x-mapping-token", "x-request-id"], methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] }));
   app.use(express.json({ limit: "2mb" }));
 
@@ -75,9 +82,17 @@ export function createApp(deps: Deps): Built {
   const v1 = express.Router();
   v1.use(rateLimit({ windowMs: 60_000, max: cfg.rateLimitPerMinute }));
   v1.use(authenticate(cfg, deps.store));
+  v1.use(restrictServiceRole);
+
+  v1.get("/me", wrap(async (req, res) => {
+    const p = req.principal!;
+    if (p.kind === "session") res.json({ kind: "session", name: p.name, role: null, hospitalIds: [p.session.hospitalId] });
+    else res.json({ kind: "key", name: p.name, role: p.role, hospitalIds: p.hospitalIds });
+  }));
 
   // ================= hierarchy =================
   v1.get("/hospitals/:hospitalId/buildings", wrap(async (req, res) => {
+    requireKey(req);
     assertHospital(req.principal!, req.params.hospitalId);
     res.json({ buildings: await spatial.listBuildings(req.params.hospitalId) });
   }));
@@ -88,6 +103,7 @@ export function createApp(deps: Deps): Built {
     res.status(201).json({ building: await spatial.createBuilding(input, actorName(p)) });
   }));
   v1.get("/buildings/:buildingId/floors", wrap(async (req, res) => {
+    requireKey(req);
     const b = await spatial.getBuilding(req.params.buildingId);
     assertHospital(req.principal!, b.hospitalId);
     res.json({ floors: await spatial.listFloors(b.id) });
@@ -128,12 +144,13 @@ export function createApp(deps: Deps): Built {
     res.status(201).json({ map: input.name ? await spatial.renameMap(m.id, input.name) : m });
   }));
   v1.get("/maps", wrap(async (req, res) => {
+    requireKey(req);
     const hospitalId = z.string().min(1).parse(req.query.hospitalId);
     assertHospital(req.principal!, hospitalId);
     const buildingId = typeof req.query.buildingId === "string" ? req.query.buildingId : undefined;
     res.json({ maps: await spatial.listMaps(hospitalId, buildingId) });
   }));
-  v1.get("/maps/:mapId", wrap(async (req, res) => res.json({ map: await mapFor(req, false) })));
+  v1.get("/maps/:mapId", wrap(async (req, res) => { requireKey(req); res.json({ map: await mapFor(req, false) }); }));
   v1.patch("/maps/:mapId", wrap(async (req, res) => {
     const p = requireWriter(req);
     const m = await mapFor(req, false);
@@ -198,6 +215,7 @@ export function createApp(deps: Deps): Built {
     res.status(201).json({ version: { id: v.id, version: v.version, status: v.status, rolledBackFrom: v.rolledBackFrom } });
   }));
   v1.get("/maps/:mapId/versions", wrap(async (req, res) => {
+    requireKey(req);
     const m = await mapFor(req, false);
     res.json({ versions: await spatial.listVersions(m.id) });
   }));
@@ -234,6 +252,7 @@ export function createApp(deps: Deps): Built {
     res.status(201).json({ destinationId: r.id, map: r.map });
   }));
   v1.get("/destinations", wrap(async (req, res) => {
+    requireKey(req);
     const hospitalId = z.string().min(1).parse(req.query.hospitalId);
     assertHospital(req.principal!, hospitalId);
     const buildingId = typeof req.query.buildingId === "string" ? req.query.buildingId : undefined;
@@ -256,6 +275,7 @@ export function createApp(deps: Deps): Built {
     res.status(201).json({ anchor: a, qrPayload: a.qrCode ? `clinova://anchor/${a.qrCode}` : null });
   }));
   v1.get("/anchors", wrap(async (req, res) => {
+    requireKey(req);
     const hospitalId = z.string().min(1).parse(req.query.hospitalId);
     assertHospital(req.principal!, hospitalId);
     res.json({ anchors: await spatial.anchors.list(hospitalId, req.query.buildingId as string | undefined, req.query.floorId as string | undefined) });
@@ -282,13 +302,13 @@ export function createApp(deps: Deps): Built {
   // ================= assets (Cloud Storage) =================
   const imageBody = express.raw({ type: ["image/jpeg", "image/png", "image/webp"], limit: cfg.maxUploadBytes });
   v1.post("/assets", rateLimit({ windowMs: 60_000, max: 60 }), imageBody, wrap(async (req, res) => {
-    if (!Buffer.isBuffer(req.body)) throw unsupported("Send the image as the raw request body with Content-Type image/jpeg, image/png or image/webp.");
     const q = z.object({
       hospitalId: z.string().min(1), buildingId: z.string().min(1), floorId: z.string().optional(),
       kind: z.enum(["FLOOR_PLAN", "LOCATION_PHOTO", "MAPPING_EVIDENCE"]),
     }).parse(req.query);
     const p = req.principal!;
     assertWriteScope(p, { hospitalId: q.hospitalId, buildingId: q.buildingId, floorId: q.floorId });
+    if (!Buffer.isBuffer(req.body)) throw unsupported("Send the image as the raw request body with Content-Type image/jpeg, image/png or image/webp.");
     if (p.kind === "session" && q.kind === "FLOOR_PLAN") throw forbidden("Floor plans are uploaded from Spatial Studio.");
     const a = await spatial.putAsset({ ...q, bytes: req.body, declaredType: req.header("content-type"), actor: actorName(p) });
     res.status(201).json({ asset: { id: a.id, kind: a.kind, contentType: a.contentType, bytes: a.bytes, floorId: a.floorId, buildingId: a.buildingId, createdAt: a.createdAt } });
