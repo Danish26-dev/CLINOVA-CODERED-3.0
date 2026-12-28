@@ -75,6 +75,22 @@ try {
   await steps(op, 4); await click(op, "Place CONTINUA");
   await sleep(500);
   check("five agents placed, path measured from steps", await has(op, "5/5 agents") && await op.evaluate(() => parseFloat(document.body.innerText.match(/([\d.]+) m · 5\/5/)?.[1] ?? "0") > 8));
+  // Phone laid flat (beta 0): this used to produce NaN positions.
+  await op.evaluate(() => window.dispatchEvent(Object.assign(new Event("deviceorientationabsolute"), { alpha: 270, beta: 0, gamma: 0, absolute: true })));
+  await steps(op, 2);
+  // Joystick: hold forward for ~1.5 s.
+  const before = await op.evaluate(() => parseFloat(document.body.innerText.match(/([\d.]+) m · 5\/5/)?.[1] ?? "NaN"));
+  const joy = await op.$('[aria-label="Move joystick"]');
+  const box = await joy.boundingBox();
+  await op.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await op.mouse.down();
+  await op.mouse.move(box.x + box.width / 2, box.y + 4, { steps: 5 });
+  await sleep(1500);
+  await op.mouse.up();
+  await sleep(500);
+  const after = await op.evaluate(() => parseFloat(document.body.innerText.match(/([\d.]+) m · 5\/5/)?.[1] ?? "NaN"));
+  check("no NaN after the phone is laid flat", Number.isFinite(after) && !(await op.evaluate(() => document.body.innerText.includes("NaN"))), `${before} -> ${after}`);
+  check("joystick moves the position", after - before > 0.8, `${before} -> ${after}`);
   await op.screenshot({ path: `${SHOTS}/compass-1-operator-camera.png` });
   await click(op, "Stop");
   check("Stop opens Review (does not exit)", await has(op, "Review the path"));

@@ -5,6 +5,21 @@ import * as THREE from "three";
 import { AgentAvatar } from "./AgentAvatar";
 import { AGENTS, AGENT_COLOR, AGENT_ROLE, type AirGent, type FloorPoint, type TrackingMode } from "./agents";
 import { startWalk, type WalkRuntime, type WalkStatus } from "./walkMode";
+import { Joystick } from "./Joystick";
+
+const finite = (p: FloorPoint | undefined | null): p is FloorPoint => !!p && Number.isFinite(p[0]) && Number.isFinite(p[2]);
+/** Replace any broken point with the previous good one (keeps agent indices valid) and re-measure. */
+function sanitizePath(points: FloorPoint[]): { points: FloorPoint[]; lengthM: number } {
+  let last: FloorPoint = [0, 0, 0];
+  let lengthM = 0;
+  const out = points.map((p, i) => {
+    const q: FloorPoint = finite(p) ? [p[0], Number.isFinite(p[1]) ? p[1] : 0, p[2]] : last;
+    if (i > 0) lengthM += Math.hypot(q[0] - last[0], q[2] - last[2]);
+    last = q;
+    return q;
+  });
+  return { points: out, lengthM };
+}
 import { operatorApi, AppApiError, type DeploySession } from "./airgentApi";
 import { animateAgent, arSupported, buildPath, createAgent, disposeGroup, startAr, waitForElement, type AgentObject, type ArRuntime } from "./arScene";
 import { compressPhoto, isInstalledApp, openInChromeHref, setupPwa, speak } from "./pwa";
@@ -88,11 +103,12 @@ export function DeployPage() {
         try {
           const d = JSON.parse(localStorage.getItem(draftKey) ?? "null") as { points: FloorPoint[]; placements: Placement[]; lengthM: number } | null;
           if (d && s.deployment.status === "DRAFT" && d.points?.length && d.placements?.length) {
-            pointsRef.current = d.points;
+            const clean = sanitizePath(d.points);
+            pointsRef.current = clean.points;
             placementsRef.current = d.placements;
-            lengthRef.current = d.lengthM ?? 0;
+            lengthRef.current = clean.lengthM;
             setPlacements(d.placements);
-            setStats({ points: d.points.length, lengthM: d.lengthM ?? 0 });
+            setStats({ points: clean.points.length, lengthM: clean.lengthM });
             setPhase("review");
           }
         } catch {
@@ -155,6 +171,7 @@ export function DeployPage() {
   }, []);
 
   const addPoint = (p: FloorPoint, force = false) => {
+    if (!finite(p)) return;
     const pts = pointsRef.current;
     const last = pts[pts.length - 1];
     if (last) {
@@ -340,7 +357,9 @@ export function DeployPage() {
     setSaving(true);
     setNotice(null);
     try {
-      await api.deploy({ path: pointsRef.current, agents: placements.map((p) => ({ agent: p.agent, pointIndex: p.pointIndex })), destinationName: destination || null, gps, trackingMode: mode });
+      const clean = sanitizePath(pointsRef.current);
+      pointsRef.current = clean.points;
+      await api.deploy({ path: clean.points, agents: placements.map((p) => ({ agent: p.agent, pointIndex: p.pointIndex })), destinationName: destination || null, gps, trackingMode: mode });
       clearDraft();
       setPhase("done");
     } catch (e) {
@@ -420,6 +439,12 @@ export function DeployPage() {
             )}
           </div>
         </div>
+        {compass && (
+          <div className="absolute right-4 z-10" style={{ top: "42%" }}>
+            <Joystick onChange={(x, y) => walkRef.current?.setJoystick(x, y)} />
+            <p className="mt-1 text-center text-[10px] text-pure-white/70">Move</p>
+          </div>
+        )}
       </div>
     );
   }

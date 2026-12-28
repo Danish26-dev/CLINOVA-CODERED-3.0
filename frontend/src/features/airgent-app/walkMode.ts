@@ -37,6 +37,8 @@ export interface WalkStatus {
 export interface WalkRuntime {
   devicePoint(): FloorPoint;
   status: WalkStatus;
+  /** Joystick: x = right, y = forward, each -1..1, relative to where the camera faces. */
+  setJoystick(x: number, y: number): void;
   /** Manual step (button) for when step detection misses. */
   addStep(): void;
   /** Make the current spot the origin (ARRIVA). */
@@ -52,6 +54,8 @@ function cameraHeading(alpha: number, beta: number, gamma: number): number {
   const sX = Math.sin(x), sY = Math.sin(y), sZ = Math.sin(z);
   const vx = -cZ * sY - sZ * sX * cY;
   const vy = -sZ * sY + cZ * sX * cY;
+  // Phone held flat: the camera points at the floor, so use the direction the top of the phone points.
+  if (Math.hypot(vx, vy) < 0.15) return (360 - alpha + 360) % 360;
   let h = Math.atan(vx / vy);
   if (vy < 0) h += Math.PI;
   else if (vx < 0) h += 2 * Math.PI;
@@ -69,6 +73,8 @@ export async function startWalk(opts: {
   const pos = { x: 0, z: 0 };
   let hx = 0, hy = 0; // smoothed heading as a unit vector
   let ended = false;
+  const joy = { x: 0, y: 0 };
+  let lastT = 0;
 
   // ---- camera ----
   let stream: MediaStream | null = null;
@@ -88,10 +94,16 @@ export async function startWalk(opts: {
     if (e.alpha == null || e.beta == null || e.gamma == null) return;
     if (!absolute && status.compass === "absolute") return;
     status.compass = absolute || e.absolute ? "absolute" : "relative";
-    const h = (cameraHeading(e.alpha, e.beta, e.gamma) * Math.PI) / 180;
+    const deg = cameraHeading(e.alpha, e.beta, e.gamma);
+    if (!Number.isFinite(deg)) return; // never let a bad reading poison the position
+    const h = (deg * Math.PI) / 180;
     const k = status.heading == null ? 1 : 0.15;
     hx = hx * (1 - k) + Math.sin(h) * k;
     hy = hy * (1 - k) + Math.cos(h) * k;
+    if (!Number.isFinite(hx) || !Number.isFinite(hy) || Math.hypot(hx, hy) < 1e-6) {
+      hx = Math.sin(h);
+      hy = Math.cos(h);
+    }
     status.heading = ((Math.atan2(hx, hy) * 180) / Math.PI + 360) % 360;
   };
   const absHandler = onOrient(true);
@@ -101,8 +113,8 @@ export async function startWalk(opts: {
 
   // ---- steps ----
   const step = () => {
-    if (status.heading == null) return;
-    const h = (status.heading * Math.PI) / 180;
+    const h = ((status.heading ?? 0) * Math.PI) / 180; // no compass yet: treat as north
+    if (!Number.isFinite(h)) return;
     pos.x += STEP_M * Math.sin(h);
     pos.z -= STEP_M * Math.cos(h);
     status.steps++;
@@ -126,6 +138,10 @@ export async function startWalk(opts: {
     status,
     devicePoint: () => [round(pos.x), 0, round(pos.z)],
     addStep: step,
+    setJoystick: (x, y) => {
+      joy.x = Number.isFinite(x) ? x : 0;
+      joy.y = Number.isFinite(y) ? y : 0;
+    },
     reset: () => {
       pos.x = 0;
       pos.z = 0;
@@ -148,6 +164,15 @@ export async function startWalk(opts: {
   let raf = 0;
   const loop = (t: number) => {
     if (ended) return;
+    // Joystick moves you at up to 1.2 m/s in the camera's frame.
+    const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
+    lastT = t;
+    if ((joy.x || joy.y) && dt > 0) {
+      const h = ((status.heading ?? 0) * Math.PI) / 180;
+      const v = 1.2 * dt;
+      pos.x += v * (joy.y * Math.sin(h) + joy.x * Math.cos(h));
+      pos.z += v * (-joy.y * Math.cos(h) + joy.x * Math.sin(h));
+    }
     try {
       opts.onFrame(rt, pos);
       draw(opts.canvas, opts.scene(), pos, status.heading, t);
@@ -264,12 +289,14 @@ function shade(hex: string, amt: number): string {
 
 /** North-up map of the whole path, bottom-left. */
 function drawMiniMap(ctx: CanvasRenderingContext2D, scene: WalkScene, pos: { x: number; z: number }, headingDeg: number | null, w: number, h: number) {
-  const size = Math.min(130, w * 0.34);
-  const x0 = 12, y0 = h - size - 170;
+  // Top-left under the status box: never covered by the buttons at the bottom.
+  const size = Math.min(150, w * 0.4);
+  const x0 = 12, y0 = 128;
+  void h;
   ctx.fillStyle = "rgba(0,0,0,0.55)";
   roundRect(ctx, x0, y0, size, size, 14);
   ctx.fill();
-  const pts = [...scene.path.map((p) => ({ x: p[0], z: p[2] })), pos];
+  const pts = [...scene.path.map((p) => ({ x: p[0], z: p[2] })), pos].filter((p) => Number.isFinite(p.x) && Number.isFinite(p.z));
   const minX = Math.min(...pts.map((p) => p.x)), maxX = Math.max(...pts.map((p) => p.x));
   const minZ = Math.min(...pts.map((p) => p.z)), maxZ = Math.max(...pts.map((p) => p.z));
   const span = Math.max(4, maxX - minX, maxZ - minZ);

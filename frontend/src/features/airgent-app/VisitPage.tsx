@@ -9,6 +9,7 @@ import { animateAgent, arSupported, buildPath, createAgent, floorDistance, start
 import { enableNotifications, gpsDistanceM, notificationsState, notify, setupPwa, speak } from "./pwa";
 import { Shell } from "./DeployPage";
 import { startWalk, type WalkRuntime, type WalkStatus } from "./walkMode";
+import { Joystick } from "./Joystick";
 
 const SAYS: Record<AirGent, string> = {
   ARRIVA: "You're checked in. Follow the line; I'll pass you to NAVIX.",
@@ -200,7 +201,7 @@ export function VisitPage() {
           canvas: canvasRef.current!,
           scene: () => ({ path: dep.path, placements, agents }),
           onFrame: (rt, pos) => {
-            if (rt.status.heading != null) checkAgents({ x: pos.x, z: pos.z });
+            if (Number.isFinite(pos.x) && Number.isFinite(pos.z)) checkAgents({ x: pos.x, z: pos.z });
             const t = performance.now();
             if (t - lastWalkUi.current > 400) {
               lastWalkUi.current = t;
@@ -292,6 +293,12 @@ export function VisitPage() {
           )}
           {compass && (
             <button onClick={() => walkRef.current?.addStep()} className="mx-auto block rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">+1 step</button>
+          )}
+          {compass && (
+            <div className="fixed right-4 z-10" style={{ top: "40%" }}>
+              <Joystick onChange={(x, y) => walkRef.current?.setJoystick(x, y)} />
+              <p className="mt-1 text-center text-[10px] text-pure-white/70">Move</p>
+            </div>
           )}
           {nextInfo && (
             <p className="mx-auto w-fit rounded-full bg-black/55 px-4 py-2 text-sm">
