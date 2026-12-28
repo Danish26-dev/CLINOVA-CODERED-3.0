@@ -1,14 +1,14 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { PhoneIncoming, PhoneOff, Mic, Wrench, AlertTriangle, CheckCircle2, Radio, Wifi, WifiOff } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
 import { useCallStore } from "../../store/useCallStore";
 import { useLiveCallStore } from "../../store/useLiveCallStore";
 import { useReducedMotion } from "../../hooks/useReducedMotion";
-import { DemoBadge, ModeIndicator } from "../../components/ui/Badges";
+import { ModeIndicator } from "../../components/ui/Badges";
 import { PrimaryButton, SecondaryButton } from "../../components/ui/Form";
 import type { CallSession } from "../../models";
-import type { LiveCallSession } from "../../services/callsApi";
+import { LiveOperationsPanel } from "./LiveOperationsPanel";
 
 const SAMPLE_CALLER_LINES = [
   "Hi, I'd like to book an appointment with a cardiologist.",
@@ -40,12 +40,7 @@ export function CallCentrePage() {
   const activeCall = sessions.find((s) => s.id === activeCallId);
   const history = sessions.filter((s) => s.id !== activeCallId);
 
-  const { sessions: liveSessions, connectionStatus, initialize: initLiveCalls } = useLiveCallStore();
-  useEffect(() => {
-    initLiveCalls();
-  }, [initLiveCalls]);
-  const liveActive = liveSessions.filter((s) => s.status === "ringing" || s.status === "in-progress");
-  const liveHistory = liveSessions.filter((s) => s.status === "completed" || s.status === "failed");
+  const connectionStatus = useLiveCallStore((s) => s.connectionStatus);
 
   const handleSimulateIncoming = () => {
     if (!session.activeHospitalId) return;
@@ -62,45 +57,19 @@ export function CallCentrePage() {
           ) : (
             <WifiOff size={16} className="text-secondary-text" />
           )}
-          <ModeIndicator connected={false} />
-          <DemoBadge label="Simulator" />
+          <ModeIndicator connected={connectionStatus === "connected"} />
         </div>
       </div>
 
-      {/* ---- Real Vapi + Twilio calls ---- */}
+      {/* ---- Real Vapi + Twilio calls (backend-driven) ---- */}
       <div className="mt-8">
         <div className="mb-3 flex items-center gap-2">
-          <p className="text-sm font-semibold text-body-text">Live Calls</p>
+          <p className="text-sm font-semibold text-body-text">Live Reception</p>
           <span className="rounded-full bg-cobalt-blue/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-cobalt-blue">
-            VAPI + TWILIO
+            VAPI + TWILIO · LIVE
           </span>
         </div>
-        {liveActive.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-cool-grey py-10 text-center">
-            <Radio size={22} className="text-secondary-text" />
-            <p className="text-sm text-secondary-text">
-              {connectionStatus === "connected" ? "No active real calls right now." : "Connecting to CLINOVA backend…"}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {liveActive.map((call) => (
-              <LiveCallCard key={call.callId} call={call} />
-            ))}
-          </div>
-        )}
-        {liveHistory.length > 0 && (
-          <div className="mt-4 space-y-2">
-            {liveHistory.slice(0, 5).map((s) => (
-              <div key={s.callId} className="flex items-center justify-between rounded-xl border border-cool-grey bg-pure-white p-4 text-sm">
-                <span className="text-body-text">{s.callerNumberMasked}</span>
-                <span className="text-xs text-secondary-text">
-                  {s.durationSeconds ? `${s.durationSeconds}s` : "—"} · {s.status}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
+        <LiveOperationsPanel />
       </div>
 
       <div className="mt-10 border-t border-cool-grey pt-8">
@@ -312,50 +281,5 @@ function ActiveCallCard({
         </div>
       )}
     </motion.div>
-  );
-}
-
-/** Card for a real Vapi + Twilio call session, driven by Socket.IO events
- *  relayed from the backend's webhook handler — never simulated data. */
-function LiveCallCard({ call }: { call: LiveCallSession }) {
-  const statusLabel: Record<LiveCallSession["status"], string> = {
-    ringing: "INCOMING CALL",
-    "in-progress": "CALL CONNECTED — RECEPTION IS ACTIVE",
-    completed: "CALL COMPLETED",
-    failed: "CALL FAILED",
-    unknown: "STATUS UNKNOWN",
-  };
-
-  return (
-    <div className="overflow-hidden rounded-3xl border border-cobalt-blue/30 bg-midnight-navy p-6 text-pure-white md:p-8">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-bright-red">
-            <PhoneIncoming size={18} />
-          </span>
-          <div>
-            <p className="font-mono-clinova text-sm font-bold">{statusLabel[call.status]}</p>
-            <p className="text-xs text-cool-grey">{call.callerNumberMasked}</p>
-          </div>
-        </div>
-        <span className="rounded-full bg-bright-red/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-bright-red">
-          VAPI + TWILIO
-        </span>
-      </div>
-
-      <div className="mt-6 max-h-56 space-y-2 overflow-y-auto rounded-2xl bg-pure-white/5 p-4">
-        {call.transcript.length === 0 && (
-          <p className="text-xs text-cool-grey/70">Waiting for transcript events…</p>
-        )}
-        {call.transcript.map((t, i) => (
-          <div key={i} className={`flex ${t.speaker === "assistant" ? "justify-end" : "justify-start"}`}>
-            <div className={`max-w-[80%] rounded-2xl px-3 py-2 text-xs ${t.speaker === "assistant" ? "bg-cobalt-blue" : "bg-pure-white/10"}`}>
-              {t.text}
-              {!t.isFinal && <span className="ml-1 text-cool-grey/60">…</span>}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }
