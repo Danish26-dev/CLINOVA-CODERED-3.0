@@ -13,7 +13,7 @@ Every `/api/v1` call is authenticated. Only `GET /health`, `GET /api/spatial/hea
 | API key | `Authorization: Bearer <key>` | Spatial Studio operators, NAVIX/orchestrator | Role and a list of `hospitalIds` bound to the key |
 | Mapping session token | `x-mapping-token: <sessionId>.<secret>` | The phone running AR Pencil | One hospital, building, floor and map; short lived; revocable |
 
-Roles: `admin` (everything, including approve/publish/rollback/demo), `editor` (author and submit), `viewer` (read), `service` (read and `routes/calculate`, intended for NAVIX).
+Roles: `admin` (everything, including approve/publish/rollback/demo), `editor` (author and submit), `viewer` (read), `service` (the NAVIX key: **only** `POST /routes/calculate`, `GET /destinations`, `GET /hospitals/:id/buildings`, `GET /buildings/:id/floors`, `GET /events` and `GET /me`. Every other path returns 403, see section 8).
 
 Keys are configured in `SPATIAL_API_KEYS` (JSON array, Secret Manager in production). Hospital ids in a request body or path are never trusted: the caller's key decides which hospitals are reachable, and every record carries `hospitalId`.
 
@@ -152,7 +152,7 @@ Default TTL 60 minutes, capped at 480. Mapping URL: `<frontend>/spatial-map/<tok
   "blockedNodeIds": [], "blockedEdgeIds": [], "alternatives": 0, "version": null
 }
 ```
-Give either a node id or a destination id for each end. The route runs on the **published** version (or the pinned `version`). Draft data is never routed.
+Give a start and a destination, each as a node id, a destination id or a name (`sourceName`/`destinationName`; the start may also be `sourceAnchorCode`, a scanned QR payload). `buildingId` is optional (section 8). The route runs on the **published** version (or the pinned `version`). Draft data is never routed.
 
 Response (`200` in all of these cases, check `status`):
 ```json
@@ -173,7 +173,7 @@ Response (`200` in all of these cases, check `status`):
   "verification": { "validated": true, "validatedAt": "…", "warnings": 0, "unverifiedWaypoints": 0 }
 }
 ```
-`status` values: `AVAILABLE`, `NO_ROUTE` (with `reason`), `RESTRICTED`, `NOT_PUBLISHED`. `distanceMetres` is `null` when any segment, for example a lift ride, was never measured. The service does not guess it. `estimatedWalkingSeconds` covers measured walking only. Direction `kind`: `START WALK TURN FLOOR_TRANSITION ARRIVE`.
+`status` values: `AVAILABLE`, `NO_ROUTE` (with `reason`), `RESTRICTED`, `NOT_PUBLISHED`, `AMBIGUOUS`, `NOT_FOUND`, `BUILDING_REQUIRED` (section 8). `distanceMetres` is `null` when any segment, for example a lift ride, was never measured. The service does not guess it. `estimatedWalkingSeconds` covers measured walking only. Direction `kind`: `START WALK TURN FLOOR_TRANSITION ARRIVE`.
 
 **Recalculation:** when a corridor closes, call again with `blockedNodeIds` or `blockedEdgeIds`. A `NO_ROUTE` result tells the core app to escalate to staff.
 
@@ -187,7 +187,7 @@ Routing is Dijkstra with deterministic tie breaking. Alternatives are produced b
 
 ## 5. Real-time events
 
-The core backend owns Socket.IO. This service does not run a second server. Set `SPATIAL_EVENT_WEBHOOK_URL` (and optionally `SPATIAL_EVENT_WEBHOOK_TOKEN`) and every event is POSTed with `Authorization: Bearer <token>`. Re-emit it on the room `hospital:<hospitalId>`.
+The core backend owns Socket.IO. This service does not run a second server. Webhook delivery is specified in section 9, which replaces the earlier token-only description: events are HMAC signed, retried and deduplicated by `eventId`. Re-emit each event on the room `hospital:<hospitalId>`.
 
 ```json
 { "seq": 12, "eventId": "evt_…", "type": "spatial.mapping.submitted", "hospitalId": "…", "buildingId": "…", "floorId": "…", "timestamp": "ISO-8601", "payload": { "sessionId": "…", "mapId": "…", "status": "SUBMITTED", "valid": true, "errors": 0 } }
@@ -215,3 +215,155 @@ All collections are in the existing project's `(default)` database and are writt
 ## 7. Versioning
 
 The URL prefix is the contract version. Additive changes (new optional fields, new endpoints) stay in `v1`. Breaking changes go to `/api/v2`. `GET /health` returns the service version.
+
+
+## 8. NAVIX route contract (v1.1, complete reference)
+
+`POST /api/v1/routes/calculate`, header `Authorization: Bearer <service key>`. Always `200` for routing outcomes. Check `status`. `4xx` is only for malformed requests, bad credentials, wrong hospital, or an unknown node id.
+
+### Request
+
+| Field | Type | Notes |
+|---|---|---|
+| `hospitalId` | string, required | Must be one of the key's hospitals, else `403`. Never taken on trust. |
+| `buildingId` | string, optional | If omitted the service uses the only published building that contains the places named. If several match: `BUILDING_REQUIRED`. |
+| Start: one of `sourceNodeId`, `sourceDestinationId`, `sourceName`, `sourceAnchorCode` | string | `sourceAnchorCode` is a scanned `clinova://anchor/cla_…`. A start is required, else `400`. |
+| Destination: one of `destinationNodeId`, `destinationId`, `destinationName` | string | Required, else `400`. |
+| `accessibility.wheelchairAccessible` | bool | Only segments marked accessible, never stairs. |
+| `accessibility.avoidStairs` | bool | Skips stairs only. |
+| `blockedNodeIds`, `blockedEdgeIds` | string[] | Treat as closed. This is route recalculation: send the same request plus the closure. |
+| `alternatives` | 0..3 | Up to that many different routes (simple edge-ban method, not a full k-shortest-paths guarantee). |
+| `version` | int | Pin a published version. Default: the live one. |
+| `journeyRef` | string | Opaque id echoed back so the core app can correlate. Do not put patient identifiers here. |
+
+Names match destination names and aliases, ignoring case. An exact match wins. Otherwise a unique partial match is used. Several partial matches give `AMBIGUOUS`. Restricted rooms are invisible to name search.
+
+### Response fields (when `status` is `AVAILABLE`)
+
+| Field | Meaning |
+|---|---|
+| `hospitalId`, `buildingId`, `mapId`, `mapVersion` | Which published map answered. |
+| `routeId` | Deterministic id of this path. |
+| `start`, `destination` | Waypoint ids. |
+| `accessible` | True only if every segment is wheelchair accessible and there are no stairs. |
+| `nodes[]` | Ordered waypoints with `id, label, type, floorId, floorName, position (or null), verified`. |
+| `edges[]` | Ordered segments with `traversal, distanceM (null if unmeasured), accessible`. |
+| `directions[]` | `{step, kind, text, nodeId, floorId, distanceM}`. `kind` is `START WALK TURN FLOOR_TRANSITION ARRIVE`. |
+| `route[]` | The same steps keyed by physical `anchorId` (or null) for an AR or QR guide. |
+| `floorTransitions[]` | `{fromFloorId, toFloorId, traversal, viaNodeId, edgeId}`. |
+| `distanceMetres`, `estimatedDistanceMeters` | Total, or `null` when any segment was never measured (for example a lift ride). Never guessed. |
+| `knownWalkingDistanceMetres` | Sum of the measured walking segments. |
+| `estimatedWalkingSeconds`, `estimatedDurationSeconds` | Walking only, at 1.2 m/s. Excludes lifts, stairs and waiting. |
+| `estimateComplete` | False when anything was unmeasured. Say "about" and do not promise a time. |
+| `alternatives[]` | Same shape without the envelope fields. |
+| `verification` | `{validated, validatedAt, warnings, unverifiedWaypoints}` for the map version used. |
+| `restrictions` | Reserved. Restricted places are avoided or refused rather than listed. |
+
+### Statuses
+
+| `status` | When | What the core app should do |
+|---|---|---|
+| `AVAILABLE` | A route exists | Speak `directions[].text`. |
+| `NO_ROUTE` | Disconnected, blocked, or no accessible path. Has `reason`, `needsStaff: true`, `recalculationHint` | Offer staff help. If `recalculationHint` says a stairs route exists, do not offer it to a wheelchair user. |
+| `RESTRICTED` | The destination or start is a restricted area | Escalate to staff. Do not describe the area. |
+| `NOT_PUBLISHED` | No live map for the building or hospital | Use the fallback process. Tell staff the map is missing. |
+| `AMBIGUOUS` | A name matches several places. `candidates[]` | Ask the patient which one, then resend with `destinationId`. |
+| `NOT_FOUND` | Name matches nothing, or a QR marker is revoked or unmapped. `reason` | Re-ask the patient. |
+| `BUILDING_REQUIRED` | Several buildings fit. `buildings[]` | Resend with `buildingId`. |
+
+### Examples
+
+Accessible route by name (real service output, shortened):
+```json
+POST /api/v1/routes/calculate
+{ "hospitalId": "SPATIAL-DEMO-HOSPITAL", "sourceName": "Reception", "destinationName": "Heart clinic",
+  "accessibility": { "wheelchairAccessible": true }, "journeyRef": "journey-123" }
+
+200
+{ "status": "AVAILABLE", "hospitalId": "SPATIAL-DEMO-HOSPITAL", "buildingId": "MAIN-BLOCK", "mapVersion": 1,
+  "journeyRef": "journey-123", "routeId": "RT-4E4BC50A83", "start": "G-RECEPTION", "destination": "F-CARDIOLOGY",
+  "accessible": true,
+  "directions": [
+    { "step": 1, "kind": "START", "text": "Start at Reception (Ground Floor)." },
+    { "step": 2, "kind": "WALK", "text": "Walk about 16 m towards Lift (Ground Floor).", "distanceM": 16 },
+    { "step": 3, "kind": "FLOOR_TRANSITION", "text": "Take the elevator to First Floor.", "distanceM": null },
+    { "step": 4, "kind": "WALK", "text": "Walk about 8 m towards First floor junction.", "distanceM": 8 },
+    { "step": 5, "kind": "TURN", "text": "Turn right at First floor junction." },
+    { "step": 6, "kind": "WALK", "text": "Walk about 10 m towards Cardiology.", "distanceM": 10 },
+    { "step": 7, "kind": "ARRIVE", "text": "You have arrived at Cardiology." } ],
+  "floorTransitions": [ { "fromFloorId": "MAIN-BLOCK-L0", "toFloorId": "MAIN-BLOCK-L1", "traversal": "ELEVATOR" } ],
+  "distanceMetres": null, "knownWalkingDistanceMetres": 34, "estimatedWalkingSeconds": 28, "estimateComplete": false }
+```
+(`nodes`, `edges`, `route`, `verification` omitted here for length. They are present in the real response.)
+
+Lift closed, wheelchair user (recalculation with a closure):
+```json
+{ "hospitalId": "SPATIAL-DEMO-HOSPITAL", "buildingId": "MAIN-BLOCK", "sourceNodeId": "G-RECEPTION", "destinationNodeId": "F-CARDIOLOGY",
+  "accessibility": { "wheelchairAccessible": true }, "blockedEdgeIds": ["E-LIFT-01"] }
+
+200
+{ "status": "NO_ROUTE", "reason": "Every path is blocked by the closures supplied.", "needsStaff": true,
+  "recalculationHint": "A route exists only with stairs or non-accessible segments. Staff assistance is needed.",
+  "nodes": [], "directions": [], "distanceMetres": null }
+```
+
+Restricted room: `{ "status": "RESTRICTED", "reason": "The destination is in a restricted area and cannot be offered as a patient route.", "nodes": [], "directions": [] }`.
+
+Unknown name: `{ "status": "NOT_FOUND", "reason": "No destination matches \"Dermatology\" in any published building. Check the spelling or ask the patient which department they mean." }`.
+
+Errors: `400 validation_failed` (missing start or destination), `401 unauthorized`, `403 forbidden` (wrong hospital, or a non-routing path with a service key), `404 not_found` (unknown node or destination **id**, or a QR code that does not exist), `429 rate_limited`.
+
+## 9. Webhook delivery (v1.1)
+
+Enabled when the spatial service has `SPATIAL_EVENT_WEBHOOK_URL`. Production requires `https` and `SPATIAL_EVENT_WEBHOOK_SECRET`. Not enabled in the current deployment because the core backend has no receiver yet.
+
+### Request from the spatial service
+
+```
+POST <SPATIAL_EVENT_WEBHOOK_URL>
+content-type: application/json
+x-clinova-event-id: evt_…            same as body.eventId
+x-clinova-event-type: spatial.route.published
+x-clinova-delivery-attempt: 1        1 on first send, then 2, 3 …
+x-clinova-timestamp: 1798456539      unix seconds
+x-clinova-signature: v1=<hex>        HMAC-SHA256(secret, "<timestamp>.<raw body>")
+authorization: Bearer <SPATIAL_EVENT_WEBHOOK_TOKEN>     only if a token is configured
+```
+Body:
+```json
+{ "seq": 1798456539123000, "eventId": "evt_8f2c…", "version": 1, "source": "clinova-spatial-service",
+  "type": "spatial.route.published", "hospitalId": "CLN-HOSP-0001", "buildingId": "MAIN-BLOCK",
+  "timestamp": "2026-12-28T11:15:43.000Z", "payload": { "mapId": "map_MAIN-BLOCK", "version": 3 } }
+```
+
+### Receiver rules
+1. Verify the signature over the exact raw bytes and reject if the timestamp is more than 5 minutes old.
+2. Deduplicate on `eventId`. Return `2xx` for a duplicate (it is already handled).
+3. Return `2xx` quickly. Do the work after.
+4. Do not return `4xx` for a temporary problem. A `4xx` other than `408` and `429` marks the event `FAILED` permanently. Use `5xx` or `429` to ask for a retry.
+
+### Retry
+`2xx` means delivered. `5xx`, `408`, `429`, timeouts and network errors are retried after 5 s, 30 s, 2 min, 10 min, 30 min, 2 h and 6 h, then marked `FAILED` (8 attempts in total). A request that times out after 4 s counts as failed. State is stored in Firestore (`spatial_event_outbox`), so it survives restarts.
+
+Cloud Run can scale to zero, so a retry timer on a stopped instance does not fire. Call `POST /api/v1/events/sweep` (admin key) from Cloud Scheduler every minute to deliver anything due. `GET /api/v1/events/outbox?hospitalId=` shows delivery state per event.
+
+### Event types and when they fire
+
+| Request | Event |
+|---|---|
+| A hospital map is created | `spatial.map.created` |
+| A mapping session is completed (submitted from the phone) | `spatial.mapping.submitted` |
+| A map is validated | `spatial.route.validated` (`payload.valid`, `errors`, `warnings`) |
+| A pathway is updated (graph edit, submitted draft, quick location) | `spatial.pathway.updated` |
+| A map is approved, rejected, published, rolled back | `spatial.route.approved`, `.rejected`, `.published`, `.rolledback` |
+| A route could not be offered | `spatial.route.blocked` (`payload.reason`) |
+| Also | `spatial.mapping.session.created`, `.connected`, `.revoked`, `.expired`, `spatial.mapping.progress`, `spatial.anchor.registered` |
+
+Ordering is not guaranteed across retries. Use `timestamp` and `seq`, and treat each event as a hint to re-read state through the API.
+
+## 10. Other v1.1 changes
+
+- `GET /me` returns the caller's role and hospital list. Studio uses it for the hospital selector.
+- Read endpoints for maps, versions, anchors, destinations, floors and buildings now require an API key. A mapping-session token can no longer call them. It keeps only its own session, floor map, graph, photo upload, location, anchor create and resolve.
+- Failed authentication is limited to 20 attempts per IP per minute (`429`).
+- Responses carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and HSTS.
