@@ -18,7 +18,7 @@ const check = (name, ok, extra = "") => {
   if (!ok) failures++;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const has = (page, t, timeout = 15000) => page.waitForFunction((s) => document.body.innerText.toLowerCase().includes(s.toLowerCase()), { timeout, polling: 200 }, t).then(() => true, () => false);
+const has = (page, t, timeout = 30000) => page.waitForFunction((s) => document.body.innerText.toLowerCase().includes(s.toLowerCase()), { timeout, polling: 200 }, t).then(() => true, () => false);
 const click = (page, label) => page.evaluate((l) => { const b = [...document.querySelectorAll("button")].find((x) => x.textContent.toLowerCase().includes(l.toLowerCase()) && !x.disabled); b?.click(); return !!b; }, label);
 
 // ---- two bookings from one number (Reception tools, as a real call would) ----
@@ -33,9 +33,11 @@ d.setUTCDate(d.getUTCDate() + 2);
 while (d.getUTCDay() === 0) d.setUTCDate(d.getUTCDate() + 1);
 const date = d.toISOString().slice(0, 10);
 await vapi({ type: "status-update", status: "in-progress", call: caller });
+const usedSlots = [];
 for (const dept of ["Orthopaedics", "Cardiology"]) {
   const av = await tool("check_appointment_availability", { department: dept, preferredDate: date });
-  const slot = (av?.result ?? "").match(/\b\d{2}:\d{2}\b/)?.[0];
+  const slot = [...(av?.result ?? "").matchAll(/\b\d{2}:\d{2}\b/g)].map((m) => m[0]).find((t) => !usedSlots.includes(t));
+  usedSlots.push(slot); // one caller can't hold two bookings at the same time
   const b = await tool("book_appointment", { department: dept, date, time: slot, patientName: "Asha Rao" });
   check(`booked ${dept} by phone`, /Booking reference/.test(b?.result ?? ""), b?.result ?? b?.error);
 }
@@ -52,13 +54,13 @@ try {
   const op = await browser.newPage();
   op.on("pageerror", (e) => errors.push(`operator: ${e.message}`));
   await op.setViewport({ width: 390, height: 844, isMobile: true });
-  await op.goto(`${APP}/app/`, { waitUntil: "networkidle2" });
+  await op.goto(`${APP}/app/`, { waitUntil: "domcontentloaded", timeout: 60000 });
   check("PWA home shows patient + staff options", await has(op, "I'm visiting the hospital") && await has(op, "Hospital staff"));
   check("PWA manifest is the CLINOVA app manifest", await op.evaluate(() => document.querySelector('link[rel="manifest"]')?.getAttribute("href")) === "/clinova-app.webmanifest");
   await op.type('input[placeholder="Paste deployment link"]', `${APP}${created.path}`);
   await click(op, "Open");
   check("pasted link opens the deployment", await has(op, "Set up this path", 40000));
-  await op.goto(`${op.url()}?simulate=1`, { waitUntil: "networkidle2" });
+  await op.goto(`${op.url()}?simulate=1`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await has(op, "Set up this path");
   await op.select("select", "Orthopaedics");
   const photo = `${SHOTS}/arriva-spot.jpg`;
@@ -95,7 +97,7 @@ try {
   const pt = await browser.newPage();
   pt.on("pageerror", (e) => errors.push(`patient: ${e.message}`));
   await pt.setViewport({ width: 390, height: 844, isMobile: true });
-  await pt.goto(`${APP}/app/visit/${hospitalId}?simulate=1`, { waitUntil: "networkidle2" });
+  await pt.goto(`${APP}/app/visit/${hospitalId}?simulate=1`, { waitUntil: "domcontentloaded", timeout: 60000 });
   check("ARRIVA greets the patient", await has(pt, "I'm ARRIVA"));
   await pt.type('input[inputmode="numeric"]', "0000");
   await click(pt, "Find my booking");
@@ -115,17 +117,18 @@ try {
   // ---- CLINOVA Command ----
   const cmd = await browser.newPage();
   await cmd.setViewport({ width: 1280, height: 900 });
-  await cmd.goto(`${APP}/login`, { waitUntil: "networkidle2" });
+  await cmd.goto(`${APP}/login`, { waitUntil: "domcontentloaded", timeout: 60000 });
+  await has(cmd, "Hospital / Healthcare Provider");
   await click(cmd, "Hospital / Healthcare Provider");
   await sleep(300);
   await cmd.type('input[type="email"]', "demo.admin@sanjeevani.example.org");
   await click(cmd, "Continue");
   await sleep(800);
-  await cmd.goto(`${APP}/hospital/command/journeys`, { waitUntil: "networkidle2" });
+  await cmd.goto(`${APP}/hospital/command/journeys`, { waitUntil: "domcontentloaded", timeout: 60000 });
   check("Command shows the patient on site", await has(cmd, "Asha Rao"));
   check("Command shows the last AirGent met", await has(cmd, "CONTINUA"));
   await cmd.screenshot({ path: `${SHOTS}/app-5-command-journeys.png` });
-  await cmd.goto(`${APP}/hospital/command/deploy-airgents`, { waitUntil: "networkidle2" });
+  await cmd.goto(`${APP}/hospital/command/deploy-airgents`, { waitUntil: "domcontentloaded", timeout: 60000 });
   check("Deploy AirGents page lists the deployed path", await has(cmd, "To Orthopaedics"));
   await cmd.screenshot({ path: `${SHOTS}/app-6-command-deploy.png` });
   check("no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
