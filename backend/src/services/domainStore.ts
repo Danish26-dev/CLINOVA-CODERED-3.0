@@ -285,10 +285,12 @@ export async function upsertJourney(
 
 /** Merges on-site journey fields (arrival, navigation, agent hand-offs).
  *  Appends at most one timeline entry per call; the timeline is capped. */
+export type JourneyOnSitePatch = Partial<Pick<PatientJourney, "currentStage" | "activeAgent" | "appointmentId" | "arrival" | "navigation" | "accessibility" | "lastConfirmedNodeId" | "navigationTokenHash" | "navigationTokenExpiresAt" | "pendingTasks" | "journeyStatus">>;
+
 export async function patchJourneyOnSite(
   hospitalId: string,
   patientId: string,
-  patch: Partial<Pick<PatientJourney, "currentStage" | "activeAgent" | "arrival" | "navigation" | "accessibility" | "lastConfirmedNodeId" | "navigationTokenHash" | "navigationTokenExpiresAt" | "pendingTasks" | "journeyStatus">>,
+  patch: JourneyOnSitePatch | ((existing: PatientJourney) => JourneyOnSitePatch | null),
   timeline?: { agent: NonNullable<PatientJourney["activeAgent"]>; action: string; detail?: string }
 ): Promise<PatientJourney> {
   const ref = fs().collection(JOURNEYS).doc(journeyDocId(hospitalId, patientId));
@@ -296,10 +298,13 @@ export async function patchJourneyOnSite(
     const snap = await tx.get(ref);
     if (!snap.exists) throw new Error("journey_not_found");
     const existing = snap.data() as PatientJourney;
+    // A function patch is evaluated on the transaction's snapshot; null means "no change".
+    const resolved = typeof patch === "function" ? patch(existing) : patch;
+    if (resolved === null) return existing;
     const agentTimeline = [...(existing.agentTimeline ?? [])];
     if (timeline) agentTimeline.push({ ...timeline, at: new Date().toISOString() });
     const next: Partial<PatientJourney> = {
-      ...patch,
+      ...resolved,
       agentTimeline: agentTimeline.slice(-50),
       lastInteractionAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
