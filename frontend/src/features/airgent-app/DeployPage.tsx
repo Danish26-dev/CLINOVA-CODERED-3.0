@@ -6,7 +6,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { AGENTS, AGENT_COLOR, AGENT_ROLE, type AirGent, type FloorPoint } from "./agents";
 import { operatorApi, AppApiError, type DeploySession } from "./airgentApi";
 import { animateAgent, arSupported, buildPath, createAgent, disposeGroup, startAr, type AgentObject, type ArRuntime } from "./arScene";
-import { compressPhoto, setupPwa } from "./pwa";
+import { compressPhoto, setupPwa, speak } from "./pwa";
 
 type Rec = "idle" | "recording" | "paused";
 type Placement = { agent: AirGent; pointIndex: number };
@@ -163,13 +163,14 @@ export function DeployPage() {
       await new Promise((r) => requestAnimationFrame(r)); // overlay element must be in the DOM
       rtRef.current = await startAr({
         overlay: overlayRef.current!,
-        requireOverlay: true,
         onFrame,
+        onSelect: () => tapRef.current(),
         onEnd: () => {
           rtRef.current = null;
           setPhase(pointsRef.current.length >= 2 ? "review" : "setup");
         },
       });
+      if (!rtRef.current.hasOverlay) speak("This phone hides the buttons in camera mode, so use taps. Stand at ARRIVA's spot and tap the screen to start drawing.");
     } catch (e) {
       setPhase("setup");
       setNotice(e instanceof Error ? e.message : "Could not start the camera in AR.");
@@ -208,6 +209,26 @@ export function DeployPage() {
     const at = rtRef.current ? rtRef.current.devicePoint() : pts[pts.length - 1];
     addPoint(at);
     placeAgent(nextAgent, pointsRef.current.length - 1, pointsRef.current[pointsRef.current.length - 1]);
+  };
+
+  /** Tap-only control for phones whose Chrome won't show the HTML overlay in AR:
+   *  tap 1 starts (ARRIVA), each next tap places the next agent, the last tap stops.
+   *  Kept in a ref so the XR 'select' listener always sees the current state. */
+  const tapRef = useRef<() => void>(() => undefined);
+  tapRef.current = () => {
+    if (recRef.current === "idle") {
+      start();
+      speak("Drawing. Walk, and tap to place NAVIX.");
+    } else if (recRef.current === "paused") {
+      resume();
+    } else if (nextAgent) {
+      const after = AGENTS[AGENTS.indexOf(nextAgent) + 1];
+      placeNext();
+      speak(after ? `${nextAgent} placed. Tap to place ${after}.` : `${nextAgent} placed. All five agents are placed. Tap again to finish.`);
+    } else {
+      speak("Path finished.");
+      stop();
+    }
   };
 
   /** Laptop-only simulation (?simulate=1): walks a gentle 12 m curve. */

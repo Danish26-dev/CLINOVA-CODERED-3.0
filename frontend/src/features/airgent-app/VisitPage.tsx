@@ -184,7 +184,6 @@ export function VisitPage() {
       await new Promise((r) => requestAnimationFrame(r));
       const rt = await startAr({
         overlay: overlayRef.current!,
-        requireOverlay: false,
         onFrame,
         onEnd: () => {
           rtRef.current = null;

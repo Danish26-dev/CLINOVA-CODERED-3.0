@@ -21,22 +21,47 @@ export interface ArRuntime {
   /** Phone position projected onto the floor, in the floor frame. */
   devicePoint(): FloorPoint;
   floorY: number;
+  /** False when the phone's Chrome refused the HTML overlay: use screen taps instead. */
+  hasOverlay: boolean;
   end(): void;
+}
+
+/** Ask for the richest session first, then fall back: some phones refuse
+ *  dom-overlay or local-floor, and Chrome rejects the whole request if a
+ *  feature it can't give is listed. */
+async function requestArSession(overlay: HTMLElement): Promise<XRSession> {
+  const attempts: XRSessionInit[] = [
+    { requiredFeatures: ["dom-overlay"], optionalFeatures: ["local-floor"], domOverlay: { root: overlay } },
+    { optionalFeatures: ["dom-overlay", "local-floor"], domOverlay: { root: overlay } },
+    { optionalFeatures: ["local-floor"] },
+    {},
+  ];
+  let last: unknown = null;
+  for (const init of attempts) {
+    try {
+      return await navigator.xr!.requestSession("immersive-ar", init);
+    } catch (e) {
+      last = e;
+      // Only a configuration problem is worth retrying; anything else (permission, busy) is final.
+      if (!(e instanceof DOMException) || e.name !== "NotSupportedError") break;
+    }
+  }
+  const msg = last instanceof Error ? last.message : String(last);
+  throw new Error(`Could not start AR on this phone (${msg}). Update Chrome and "Google Play Services for AR" from the Play Store, then try again.`);
 }
 
 export async function startAr(opts: {
   overlay: HTMLElement;
-  requireOverlay: boolean;
   onFrame: (rt: ArRuntime, timeMs: number, camera: THREE.Vector3) => void;
+  /** Screen tap in AR (fires whether or not the overlay is shown). */
+  onSelect?: () => void;
   onEnd: () => void;
 }): Promise<ArRuntime> {
   if (!navigator.xr) throw new Error("This browser has no WebXR. Use Chrome on an Android phone with Google Play Services for AR.");
-  const session = await navigator.xr.requestSession("immersive-ar", {
-    requiredFeatures: opts.requireOverlay ? ["dom-overlay"] : [],
-    optionalFeatures: ["local-floor", ...(opts.requireOverlay ? [] : ["dom-overlay"])],
-    domOverlay: { root: opts.overlay },
-  });
-  const hasFloor = (session as XRSession & { enabledFeatures?: string[] }).enabledFeatures?.includes("local-floor") ?? true;
+  const session = await requestArSession(opts.overlay);
+  const enabled = (session as XRSession & { enabledFeatures?: string[] }).enabledFeatures;
+  const hasFloor = enabled ? enabled.includes("local-floor") : true;
+  const hasOverlay = enabled ? enabled.includes("dom-overlay") : !!(session as XRSession & { domOverlayState?: unknown }).domOverlayState;
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(window.devicePixelRatio);
@@ -60,6 +85,7 @@ export async function startAr(opts: {
   const rt: ArRuntime = {
     scene,
     floorY,
+    hasOverlay,
     devicePoint: () => {
       renderer.xr.getCamera().getWorldPosition(camPos);
       return [round(camPos.x), floorY, round(camPos.z)];
@@ -71,6 +97,8 @@ export async function startAr(opts: {
     opts.onFrame(rt, t, camPos);
     renderer.render(scene, camera);
   });
+  // With the overlay, its buttons are the controls; without it, a tap anywhere is.
+  if (!hasOverlay && opts.onSelect) session.addEventListener("select", () => opts.onSelect!());
   session.addEventListener("end", () => {
     renderer.setAnimationLoop(null);
     renderer.dispose();
