@@ -10,7 +10,7 @@
 // is added later.
 // =====================================================================
 
-export const DEMO_HOSPITAL_ID = "CLN-HOSP-0001";
+export const DEMO_HOSPITAL_ID = process.env.DEMO_HOSPITAL_ID || "CLN-HOSP-0001";
 
 interface HospitalMapping {
   hospitalId: string;
@@ -39,6 +39,11 @@ export function resolveHospitalId(assistantId?: string | null, phoneNumberId?: s
       (phoneNumberId && m.vapiPhoneNumberId && m.vapiPhoneNumberId === phoneNumberId)
   );
   return match?.hospitalId ?? DEMO_HOSPITAL_ID;
+}
+
+/** True only for hospitals configured in this deployment's mapping. */
+export function isKnownHospital(hospitalId: string): boolean {
+  return HOSPITAL_MAPPINGS.some((m) => m.hospitalId === hospitalId);
 }
 
 /** Keeps only the country code and last 3 digits visible, matching the

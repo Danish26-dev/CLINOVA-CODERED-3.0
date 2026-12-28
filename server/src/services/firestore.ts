@@ -92,12 +92,11 @@ export async function listRecentCallSessions(limit = 25): Promise<CallSessionRec
   return snap.docs.map((d) => ({ ...(d.data() as CallSessionRecord), callId: d.id }));
 }
 
-export async function listActiveCallSessions(): Promise<CallSessionRecord[]> {
+export async function listActiveCallSessions(hospitalId?: string): Promise<CallSessionRecord[]> {
   const db = getFirestore();
-  const snap = await db
-    .collection(SESSIONS_COLLECTION)
-    .where("status", "in", ["ringing", "in-progress"])
-    .get();
+  let q = db.collection(SESSIONS_COLLECTION).where("status", "in", ["ringing", "in-progress"]);
+  if (hospitalId) q = q.where("hospitalId", "==", hospitalId);
+  const snap = await q.get();
   return snap.docs.map((d) => ({ ...(d.data() as CallSessionRecord), callId: d.id }));
 }
 
@@ -116,6 +115,87 @@ export async function recordCallEvent(event: CallEventRecord): Promise<void> {
     },
     { merge: true }
   );
+}
+
+/**
+ * Appends one FINAL transcript line to the session, transactionally.
+ * Partials are never persisted (they're broadcast live only), so the stored
+ * transcript has exactly one row per utterance. An identical final line
+ * from the same speaker (a retried delivery) is ignored. Each final line is
+ * also written to the `transcripts` collection under a deterministic ID.
+ */
+export async function appendFinalTranscriptLine(
+  callId: string,
+  hospitalId: string,
+  line: { speaker: "caller" | "assistant"; text: string; timestamp: string }
+): Promise<boolean> {
+  const db = getFirestore();
+  const ref = db.collection(SESSIONS_COLLECTION).doc(callId);
+  const appended = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() as CallSessionRecord) : null;
+    const transcript = existing?.transcript ? [...existing.transcript] : [];
+    const last = transcript[transcript.length - 1];
+    if (last && last.speaker === line.speaker && last.text === line.text) return false;
+    transcript.push({ ...line, isFinal: true });
+    tx.set(
+      ref,
+      {
+        hospitalId,
+        transcript,
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(existing ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      },
+      { merge: true }
+    );
+    return true;
+  });
+  if (appended) {
+    const transcriptId = `${callId}_${Buffer.from(`${line.speaker}|${line.text}`).toString("base64url").slice(0, 60)}`;
+    await db.collection("transcripts").doc(transcriptId).set(
+      { transcriptId, callId, hospitalId, speaker: line.speaker, text: line.text, timestamp: line.timestamp, isFinal: true },
+      { merge: true }
+    );
+  }
+  return appended;
+}
+
+/** Appends or updates a tool-activity entry on the session (by toolCallId). */
+export async function recordToolActivity(
+  callId: string,
+  activity: { toolCallId: string; toolName: string; status: "started" | "completed" | "failed"; resultSummary: string | null; timestamp: string }
+): Promise<void> {
+  const db = getFirestore();
+  const ref = db.collection(SESSIONS_COLLECTION).doc(callId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() as CallSessionRecord) : null;
+    const list = existing?.toolActivity ? [...existing.toolActivity] : [];
+    const idx = list.findIndex((a) => a.toolCallId === activity.toolCallId);
+    if (idx >= 0) list[idx] = activity;
+    else list.push(activity);
+    tx.set(ref, { toolActivity: list, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  });
+}
+
+/** Paginated, hospital-scoped call history. `cursor` is the callId of the
+ *  last item from the previous page. */
+export async function listCallSessionsPage(hospitalId: string, limit: number, cursor?: string): Promise<{ sessions: CallSessionRecord[]; nextCursor: string | null }> {
+  const db = getFirestore();
+  let q = db.collection(SESSIONS_COLLECTION).where("hospitalId", "==", hospitalId).orderBy("updatedAt", "desc").limit(limit);
+  if (cursor) {
+    const cursorSnap = await db.collection(SESSIONS_COLLECTION).doc(cursor).get();
+    if (cursorSnap.exists) q = q.startAfter(cursorSnap);
+  }
+  const snap = await q.get();
+  const sessions = snap.docs.map((d) => ({ ...(d.data() as CallSessionRecord), callId: d.id }));
+  return { sessions, nextCursor: snap.docs.length === limit ? snap.docs[snap.docs.length - 1].id : null };
+}
+
+export async function listCallEvents(callId: string, limit = 200): Promise<Record<string, unknown>[]> {
+  const db = getFirestore();
+  const snap = await db.collection(EVENTS_COLLECTION).where("callId", "==", callId).limit(limit).get();
+  return snap.docs.map((d) => d.data());
 }
 
 export type { CallStatus };
