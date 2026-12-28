@@ -1,7 +1,7 @@
-node_modules
-server/node_modules
-server/dist
-dist
+**/node_modules
+**/dist
+server/
+src/
 .env
 .env.*
 !.env.example
@@ -9,7 +9,7 @@ dist
 .git
 .gitignore
 README.md
-server/README.md
-**/*.png
-**/*.jpg
+docs/
+diagrams/
+backend/scripts/
 **/*.cjs

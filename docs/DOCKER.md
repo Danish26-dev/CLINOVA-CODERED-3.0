@@ -3,7 +3,7 @@
 ## Build
 
 ```bash
-npm run docker:build
+docker build -t clinova:local .
 # equivalent to: docker build -t clinova:local .
 ```
 
@@ -11,8 +11,8 @@ This is a three-stage build:
 
 1. **frontend-build** — installs frontend deps, runs `npm run build` (tsc +
    vite build) into `dist/`.
-2. **backend-build** — installs `server/`'s deps, runs `npm run build` (tsc)
-   into `server/dist/`.
+2. **backend-build** — installs `backend/`'s deps, runs `npm run build` (tsc)
+   into `backend/dist/`.
 3. **runtime** — Alpine Node image, production-only backend dependencies,
    the compiled backend at `/app/dist`, the built frontend at `/app/public`,
    running as a non-root user.
@@ -23,7 +23,7 @@ This is a three-stage build:
 cp .env.example .env
 # edit .env — set VAPI_WEBHOOK_BEARER_TOKEN to any value for local testing
 
-npm run docker:run
+docker run --rm -p 8080:8080 --env-file .env clinova:local
 # equivalent to: docker run --rm -p 8080:8080 --env-file .env clinova:local
 ```
 
@@ -50,8 +50,8 @@ in-memory fallback in a way that looks like success.
 With the container running:
 
 ```bash
-npm run docker:test
-# equivalent to: node server/scripts/smoke-test.mjs
+node backend/scripts/smoke-test.mjs
+# equivalent to: node backend/scripts/smoke-test.mjs
 ```
 
 This checks, against the running container:
@@ -67,13 +67,13 @@ For a full call-lifecycle check (status transitions, transcript
 deduplication, out-of-order protection) against a running instance:
 
 ```bash
-VAPI_WEBHOOK_BEARER_TOKEN=<your-token> node server/scripts/full-lifecycle-test.mjs
+VAPI_WEBHOOK_BEARER_TOKEN=<your-token> node backend/scripts/full-lifecycle-test.mjs
 ```
 
 And for real-time broadcast delivery over an actual Socket.IO connection:
 
 ```bash
-VAPI_WEBHOOK_BEARER_TOKEN=<your-token> node server/scripts/socket-test.mjs
+VAPI_WEBHOOK_BEARER_TOKEN=<your-token> node backend/scripts/socket-test.mjs
 ```
 
 ## What NOT to do

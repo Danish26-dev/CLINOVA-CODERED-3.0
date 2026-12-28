@@ -7,10 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview",
-    "docker:build": "docker build -t clinova:local .",
-    "docker:run": "docker run --rm -p 8080:8080 --env-file .env clinova:local",
-    "docker:test": "node server/scripts/smoke-test.mjs"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

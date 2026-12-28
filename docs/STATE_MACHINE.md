@@ -1,9 +1,9 @@
 # Call Session State Machine
 
 This documents the actual state transitions implemented in
-`server/src/types/call.ts` (`CallStatus`, `mapVapiStatus`,
+`backend/src/types/call.ts` (`CallStatus`, `mapVapiStatus`,
 `isTerminalStatus`) and enforced in
-`server/src/routes/vapiWebhook.ts`. It is not aspirational — every
+`backend/src/routes/vapiWebhook.ts`. It is not aspirational — every
 transition below corresponds to a real code path.
 
 ## States

@@ -26,7 +26,7 @@ Patient calls the existing Twilio number
 
 ## What was built
 
-### 1. A minimal backend (`server/`)
+### 1. A minimal backend (`backend/`)
 
 Node.js + TypeScript + Express + Socket.IO + `@google-cloud/firestore`.
 Not a general hospital-management backend — just enough to receive, trust,
@@ -92,7 +92,7 @@ What was actually run and observed, not assumed:
 | SPA fallback on deep routes (`/hospital/command`, `/patient/home`) | Both return 200 with the real app shell, not a 404, on direct navigation — verified against the deployed URL. |
 | Webhook auth | A request with no `Authorization` header returns `401` against the live deployment. |
 | Valid webhook delivery | A test fixture is accepted (`200`) and the resulting session is retrievable via `GET /api/calls` — verified against real Firestore, not a stub. |
-| Full call lifecycle (ringing → in-progress → transcript dedup → completed → out-of-order protection) | All 8 assertions in `server/scripts/full-lifecycle-test.mjs` pass against the live deployment. |
+| Full call lifecycle (ringing → in-progress → transcript dedup → completed → out-of-order protection) | All 8 assertions in `backend/scripts/full-lifecycle-test.mjs` pass against the live deployment. |
 | Socket.IO real-time broadcast | A webhook-triggered event was received by a live Socket.IO client connected to the deployed service, over a real WebSocket transport (not degraded to polling). |
 | Secret leakage check | The deployed frontend's JS bundle was fetched and searched for the webhook token — not present. |
 | **Real phone call through Twilio → Vapi → this backend** | **Not yet performed.** This requires configuring the existing Vapi assistant's Server URL to point at the deployed webhook (a dashboard action only the project owner can perform) and dialing the real number. See [`ROUND2_DEMO_RUNBOOK.md`](./ROUND2_DEMO_RUNBOOK.md) for the exact checklist to run when this happens. |

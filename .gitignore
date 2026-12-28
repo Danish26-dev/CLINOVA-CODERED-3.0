@@ -23,11 +23,15 @@ dist-ssr
 *.sln
 *.sw?
 
-# ---- Backend (server/) ----
-server/node_modules
-server/dist
-server/tsconfig.tsbuildinfo
+# ---- Backend (backend/) ----
+backend/node_modules
+backend/dist
 *.tsbuildinfo
+
+# Pre-restructure leftovers (the repo used to have server/ and src/ at the
+# root; any untracked build/dependency folders there are not source code)
+server/
+/src/
 
 # Frontend build copied into the image at build time, never committed
 public/
@@ -43,4 +47,12 @@ service-account*.json
 
 # Local scratch/debug files
 *.local-token.txt
-server/.local-token.txt
+
+# Presentations, decks and media never belong in this code repository
+*.pptx
+*.ppt
+*.key
+*.pdf
+*.docx
+*.mp4
+*.mov

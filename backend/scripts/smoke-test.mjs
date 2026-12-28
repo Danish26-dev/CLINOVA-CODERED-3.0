@@ -1,6 +1,6 @@
 // Minimal smoke test for the running container, per Phase 10 of the deployment
 // spec. Run against a container already started on localhost:8080
-// (`npm run docker:run` in another terminal first).
+// (`docker run --rm -p 8080:8080 --env-file .env clinova:local` in another terminal first).
 const BASE = process.env.SMOKE_TEST_BASE_URL || "http://localhost:8080";
 const TOKEN = process.env.VAPI_WEBHOOK_BEARER_TOKEN || "";
 

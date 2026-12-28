@@ -137,13 +137,13 @@ deduplication) that back it.
 
 | File | Responsibility |
 |---|---|
-| `server/src/index.ts` | Express app, static frontend serving with SPA fallback, Socket.IO attachment, graceful shutdown on SIGTERM/SIGINT. |
-| `server/src/routes/vapiWebhook.ts` | `POST /api/vapi/webhook` — auth, payload validation, per-message-type handling. |
-| `server/src/routes/calls.ts` | `GET /api/calls`, `/api/calls/active`, `/api/calls/:callId`. |
-| `server/src/routes/health.ts` | `GET /api/health` (liveness), `/api/ready` (liveness + Firestore reachability), `/api/config/public`. |
-| `server/src/services/firestore.ts` | Idempotent call-session upserts, out-of-order protection, event-history recording. |
-| `server/src/services/realtime.ts` | Typed Socket.IO broadcast helper. |
-| `server/src/services/hospital.ts` | Resolves the hospital from Vapi's `assistantId`/`phoneNumberId` — never from caller-supplied input. Phone number masking. |
+| `backend/src/index.ts` | Express app, static frontend serving with SPA fallback, Socket.IO attachment, graceful shutdown on SIGTERM/SIGINT. |
+| `backend/src/routes/vapiWebhook.ts` | `POST /api/vapi/webhook` — auth, payload validation, per-message-type handling. |
+| `backend/src/routes/calls.ts` | `GET /api/calls`, `/api/calls/active`, `/api/calls/:callId`. |
+| `backend/src/routes/health.ts` | `GET /api/health` (liveness), `/api/ready` (liveness + Firestore reachability), `/api/config/public`. |
+| `backend/src/services/firestore.ts` | Idempotent call-session upserts, out-of-order protection, event-history recording. |
+| `backend/src/services/realtime.ts` | Typed Socket.IO broadcast helper. |
+| `backend/src/services/hospital.ts` | Resolves the hospital from Vapi's `assistantId`/`phoneNumberId` — never from caller-supplied input. Phone number masking. |
 
 ## Data model
 

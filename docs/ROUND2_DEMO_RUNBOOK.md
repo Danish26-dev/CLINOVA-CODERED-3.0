@@ -98,4 +98,4 @@ To clear real call history from Firestore (e.g. before a judged demo),
 delete documents directly from the `clinova_call_sessions` and
 `clinova_call_events` collections in the Firestore console, or write a
 short script using the same `@google-cloud/firestore` client used in
-`server/src/services/firestore.ts`.
+`backend/src/services/firestore.ts`.
