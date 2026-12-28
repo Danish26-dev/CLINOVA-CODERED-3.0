@@ -1,21 +1,50 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Building2, UserRound, ArrowRight } from "lucide-react";
 import { useAppStore, type UserRole } from "../../store/useAppStore";
 import { PrimaryButton, TextInput, FormField } from "../../components/ui/Form";
 import { DemoBadge } from "../../components/ui/Badges";
+import { patientPortalApi, patientToken } from "../../services/patientPortalApi";
+import { usePatientPwa } from "../patients/patientPwa";
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const loginAs = useAppStore((s) => s.loginAs);
-  const [selected, setSelected] = useState<UserRole>(null);
+  // "Patient Login" on the landing page goes to /patient/connect: start on the patient card.
+  const [selected, setSelected] = useState<UserRole>(location.pathname.startsWith("/patient") ? "patient" : null);
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  usePatientPwa(selected === "patient");
 
-  const handleContinue = () => {
-    if (!selected || !email) return;
-    loginAs(selected, email);
-    navigate(selected === "hospital" ? "/hospital/onboarding/discover" : "/patient/home");
+  // Already logged in on this phone: go straight to the app.
+  useEffect(() => {
+    if (selected === "patient" && patientToken.get()) navigate("/patient/home", { replace: true });
+  }, [selected, navigate]);
+
+  const handleHospital = () => {
+    if (!email) return;
+    loginAs("hospital", email);
+    navigate("/hospital/onboarding/discover");
+  };
+
+  const handlePatient = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const r = await patientPortalApi.login(phone, pin);
+      patientToken.set(r.token);
+      loginAs("patient", r.patient.phone);
+      navigate("/patient/home");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Login failed. Try again.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -44,7 +73,7 @@ export function LoginPage() {
                 role: "patient" as const,
                 icon: UserRound,
                 title: "Patient",
-                desc: "For patients accessing their hospital journey.",
+                desc: "Your appointments booked with CLINOVA Reception, and your AirGents at the hospital.",
               },
             ]
           ).map((opt) => {
@@ -53,7 +82,10 @@ export function LoginPage() {
             return (
               <motion.button
                 key={opt.role}
-                onClick={() => setSelected(opt.role)}
+                onClick={() => {
+                  setSelected(opt.role);
+                  setError(null);
+                }}
                 whileTap={{ scale: 0.98 }}
                 className={`rounded-2xl border-2 p-5 text-left transition-colors ${
                   isSelected
@@ -69,29 +101,64 @@ export function LoginPage() {
           })}
         </div>
 
-        {selected && (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="mt-6 rounded-2xl border border-pure-white/15 bg-pure-white/[0.03] p-5"
-          >
+        {selected === "hospital" && (
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-6 rounded-2xl border border-pure-white/15 bg-pure-white/[0.03] p-5">
             <FormField label="Email (demonstration login)">
-              <TextInput
-                type="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="bg-pure-white"
-              />
+              <TextInput type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} className="bg-pure-white" />
             </FormField>
-            <PrimaryButton onClick={handleContinue} disabled={!email} className="mt-4 w-full">
+            <PrimaryButton onClick={handleHospital} disabled={!email} className="mt-4 w-full">
               Continue
               <ArrowRight size={16} />
             </PrimaryButton>
-            <p className="mt-3 text-center text-[11px] text-cool-grey/70">
-              This is a demonstration login. No account is created and no password is required.
-            </p>
+            <p className="mt-3 text-center text-[11px] text-cool-grey/70">This is a demonstration login. No account is created and no password is required.</p>
           </motion.div>
+        )}
+
+        {selected === "patient" && (
+          <motion.form
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handlePatient();
+            }}
+            className="mt-6 rounded-2xl border border-pure-white/15 bg-pure-white/[0.03] p-5"
+          >
+            <FormField label="Phone number you booked with">
+              <TextInput
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                placeholder="+91 98765 43210"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value.replace(/[^\d+\s-]/g, "").slice(0, 18))}
+                className="bg-pure-white"
+                aria-label="Phone number"
+              />
+            </FormField>
+            <div className="mt-3">
+              <FormField label="PIN (last 4 digits of that number)">
+                <TextInput
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="••••"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  className="bg-pure-white tracking-[0.5em]"
+                  aria-label="PIN"
+                />
+              </FormField>
+            </div>
+            {error && <p className="mt-3 rounded-xl bg-bright-red/15 p-3 text-xs text-pure-white">{error}</p>}
+            <PrimaryButton type="submit" disabled={busy || phone.replace(/\D/g, "").length < 10 || pin.length !== 4} className="mt-4 w-full">
+              {busy ? "Checking…" : "Log in"}
+              <ArrowRight size={16} />
+            </PrimaryButton>
+            <p className="mt-3 text-center text-[11px] text-cool-grey/70">
+              No account yet? Call CLINOVA Reception to book; that number becomes your login.
+            </p>
+          </motion.form>
         )}
 
         <div className="mt-6 flex justify-center">

@@ -30,6 +30,10 @@ export function VisitPage() {
   const simulate = params.get("simulate") === "1";
   const storeKey = `clinova-visit-${hospitalId}`;
   const bookingsKey = `${storeKey}-bookings`;
+  const autostartKey = `${storeKey}-autostart`;
+  // Read once per mount (effects may run twice in development).
+  const [autostart] = useState(() => localStorage.getItem(autostartKey) === "1");
+  const fromPortal = typeof localStorage !== "undefined" && localStorage.getItem(`${storeKey}-from-portal`) === "1";
   const [summary, setSummary] = useState<VisitSummary | null>(null);
   const [step, setStep] = useState<Step>("loading");
   const [error, setError] = useState<string | null>(null);
@@ -72,8 +76,9 @@ export function VisitPage() {
       .summary(hospitalId)
       .then(async (s) => {
         setSummary(s);
+        let saved: { last4: string; bookings: Booking[] } | null = null;
         try {
-          const saved = JSON.parse(localStorage.getItem(bookingsKey) ?? "null") as { last4: string; bookings: Booking[] } | null;
+          saved = JSON.parse(localStorage.getItem(bookingsKey) ?? "null") as { last4: string; bookings: Booking[] } | null;
           if (saved) {
             setLast4(saved.last4);
             setBookings(saved.bookings);
@@ -81,6 +86,8 @@ export function VisitPage() {
         } catch {
           /* ignore */
         }
+        // Opened from the patient app (logged in with phone + PIN): go straight to ARRIVA's question.
+        localStorage.removeItem(autostartKey);
         const token = localStorage.getItem(storeKey);
         if (token) {
           try {
@@ -92,10 +99,15 @@ export function VisitPage() {
             localStorage.removeItem(storeKey);
           }
         }
+        if (autostart && saved?.bookings?.length) {
+          pickedRef.current = null;
+          setStep("pick");
+          return;
+        }
         setStep("welcome");
       })
       .catch((e) => setError(e instanceof AppApiError ? e.message : "Could not reach the hospital."));
-  }, [hospitalId, storeKey, bookingsKey]);
+  }, [hospitalId, storeKey, bookingsKey, autostartKey, autostart]);
 
   // ---------------- ARRIVA geofence (GPS, hospital scale) ----------------
   useEffect(() => {
@@ -521,6 +533,7 @@ export function VisitPage() {
       )}
       {notice && <p className="mt-4 rounded-xl bg-bright-red/15 p-3 text-sm">{notice}</p>}
       <button onClick={leaveVisit} className="mt-6 w-full text-xs text-pure-white/50 underline">Not you? Check in again</button>
+      {fromPortal && <a href="/patient/home" className="mt-3 block text-center text-xs text-pure-white/70 underline">Back to my CLINOVA</a>}
     </Shell>
   );
 }
