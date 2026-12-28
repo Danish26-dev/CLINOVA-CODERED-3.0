@@ -89,10 +89,10 @@ export async function resetDemo(d: Deps, hospitalId: string): Promise<{ deleted:
   let deleted = 0;
   for (const col of Object.values(COL)) {
     if (col === COL.audit) continue; // the audit trail is append-only
-    for (const row of await d.store.list<{ id: string; objectPath?: string }>(col, { hospitalId })) {
+    for (const row of await d.store.list<{ id: string; mapId?: string; objectPath?: string }>(col, { hospitalId })) {
       if (col === COL.assets) await d.objects.delete((row as Asset).objectPath);
       const graphDoc = col === COL.nodes || col === COL.edges || col === COL.destinations;
-      await d.store.delete(col, graphDoc ? docKey((row as { mapId: string }).mapId, row.id) : row.id);
+      await d.store.delete(col, graphDoc ? docKey(row.mapId ?? "", row.id) : row.id);
       deleted++;
     }
   }
