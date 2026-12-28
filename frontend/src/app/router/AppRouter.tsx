@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 
 import { PublicLayout } from "../layouts/PublicLayout";
 import { OnboardingLayout } from "../layouts/OnboardingLayout";
@@ -41,6 +41,7 @@ import { PatientReceptionPage } from "../../features/patients/PatientReceptionPa
 
 // spatial mapping PWA
 import { MobileSpatialMappingPage } from "../../features/spatial-studio/MobileSpatialMappingPage";
+import { SpatialStudioPage } from "../../features/spatial-studio/SpatialStudioPage";
 
 import { NotFoundPage } from "../../features/landing/NotFoundPage";
 
@@ -89,6 +90,7 @@ export function AppRouter() {
           <Route path="airgents" element={<AirGentsPage />} />
           <Route path="journeys" element={<JourneysPage />} />
           <Route path="spatial" element={<CommandSpatialPage />} />
+          <Route path="spatial-studio" element={<SpatialStudioPage />} />
           <Route path="appointments" element={<AppointmentsPage />} />
           <Route path="call-centre" element={<CallCentrePage />} />
           <Route path="escalations" element={<EscalationsPage />} />
@@ -113,8 +115,10 @@ export function AppRouter() {
           <Route path="/patient/profile" element={<PatientHomePage />} />
         </Route>
 
+        <Route path="/spatial-studio" element={<Navigate to="/hospital/command/spatial-studio" replace />} />
+
         {/* ---- mobile spatial mapping PWA (not role-gated: opened via a shared link/token) ---- */}
-        <Route path="/spatial-map/:mappingToken" element={<MobileSpatialMappingPage />} />
+        <Route path="/spatial-map/:sessionToken" element={<MobileSpatialMappingPage />} />
 
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
