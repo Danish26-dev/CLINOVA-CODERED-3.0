@@ -136,6 +136,12 @@ Today is {{"now" | date: "%A, %Y-%m-%d", "Asia/Kolkata"}} (India time). Use it t
 - get_administrative_status: billing or report-readiness status only; never interpret results.
 - escalate_to_staff: alert hospital staff (use urgency "emergency" for anything potentially life-threatening).`;
 
+// Added after a real call where the assistant ended the call in the same
+// turn as a successful reschedule, so the caller never heard the result.
+const ENDING_ANCHOR = "Use the native end-call tool when the conversation is clearly complete.";
+const ENDING_RULE =
+  "After any tool returns, tell the caller the result in your next reply. Never use the end-call tool in the same turn as another tool. End the call only after the caller has heard the outcome and said they need nothing else.";
+
 const PROMPT_MARKER = "[CLINOVA OPERATING RULES]";
 const PROMPT_RULES = `
 
@@ -208,7 +214,7 @@ async function main() {
     const current = sysIdx >= 0 ? String(messages[sysIdx].content) : "";
     let next = current;
     if (current.includes("AVAILABLE HOSPITAL TOOLS") || current.includes(PROMPT_MARKER)) {
-      console.log("\n  system prompt: already updated — left as is");
+      console.log("\n  system prompt: tool sections already present");
     } else {
       const found = PROMPT_REPLACEMENTS.filter((r) => current.includes(r.from));
       if (found.length === PROMPT_REPLACEMENTS.length) {
@@ -223,6 +229,16 @@ async function main() {
       } else {
         throw new Error(`Only ${found.length}/${PROMPT_REPLACEMENTS.length} expected prompt sentences were found; the prompt was edited since this script was written. Update it by hand instead of partially.`);
       }
+    }
+    // Ending rule: inserted right after the existing end-call sentence (or
+    // appended), once.
+    if (!next.includes(ENDING_RULE)) {
+      next = next.includes(ENDING_ANCHOR) ? next.replace(ENDING_ANCHOR, `${ENDING_ANCHOR} ${ENDING_RULE}`) : `${next}\n\n${ENDING_RULE}`;
+      console.log(`\n  system prompt: ADD ending rule -> ${ENDING_RULE}`);
+    } else {
+      console.log("  system prompt: ending rule already present");
+    }
+    if (next !== current) {
       if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: next };
       else messages.unshift({ role: "system", content: next.trim() });
       model.messages = messages;
