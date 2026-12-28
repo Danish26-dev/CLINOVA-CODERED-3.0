@@ -162,6 +162,8 @@ tool reference: [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md).
 | [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md) | Endpoint, assistant setup, the eight tools, events, Guard, security, troubleshooting. |
 | [`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md) | APIs, Firestore + indexes, IAM, Secret Manager, Cloud Run deploy. |
 | [`docs/SECURITY.md`](./docs/SECURITY.md) | Trust boundaries, data handling, current gaps. |
+| [`docs/NAVIX_INTEGRATION.md`](./docs/NAVIX_INTEGRATION.md) | Core ↔ spatial service: on-site journey (ARRIVA → NAVIX → CONSULTA → SERVIX → CONTINUA), endpoints, configuration, signed events, tests. |
+| [`docs/SPATIAL_API_CONTRACT.md`](./docs/SPATIAL_API_CONTRACT.md) | Spatial service API contract (owned by the spatial service). |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System design and data model. |
 | [`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md) | Call status transitions and reliability rules. |
 | [`docs/DOCKER.md`](./docs/DOCKER.md) | Local container build and tests. |
