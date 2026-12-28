@@ -149,6 +149,8 @@ async function main() {
     const ack = await fetch(`${BASE}/api/escalations/${esc.escalationId}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "acknowledge", staffId: "nurse-desk-1" }) });
     const ackBody = await ack.json();
     check("staff can acknowledge escalation", ackBody.escalation?.status === "acknowledged");
+    const resolve = await fetch(`${BASE}/api/escalations/${esc.escalationId}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "resolve", staffId: "nurse-desk-1" }) });
+    check("staff can resolve escalation", (await resolve.json()).escalation?.status === "resolved");
   }
 
   // Close every call this test opened so none is left showing as live.
