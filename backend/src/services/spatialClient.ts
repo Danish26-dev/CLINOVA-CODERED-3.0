@@ -10,7 +10,8 @@
 
 const TIMEOUT_MS = 6000;
 
-export type RouteStatus = "AVAILABLE" | "NO_ROUTE" | "RESTRICTED" | "NOT_PUBLISHED";
+// Contract v1.1 (docs/SPATIAL_API_CONTRACT.md §8).
+export type RouteStatus = "AVAILABLE" | "NO_ROUTE" | "RESTRICTED" | "NOT_PUBLISHED" | "AMBIGUOUS" | "NOT_FOUND" | "BUILDING_REQUIRED";
 
 export interface SpatialDestination {
   id: string;
@@ -35,6 +36,15 @@ export interface RouteDirection {
 export interface RouteResult {
   status: RouteStatus;
   reason?: string;
+  needsStaff?: boolean;
+  /** Start / destination waypoint ids (v1.1). */
+  start?: string;
+  destination?: string;
+  /** True only when every segment is wheelchair accessible and there are no stairs. */
+  accessible?: boolean;
+  /** False when any segment was never measured: don't promise a total time or distance. */
+  estimateComplete?: boolean;
+  candidates?: Array<{ destinationId: string; name: string; floorName: string | null }>;
   routeId?: string;
   mapId?: string;
   mapVersion?: number;
@@ -47,17 +57,6 @@ export interface RouteResult {
   knownWalkingDistanceMetres?: number;
   estimatedWalkingSeconds?: number | null;
   estimateBasis?: string | null;
-}
-
-export interface ResolvedAnchor {
-  anchorId: string;
-  floorId: string;
-  label: string;
-  persistent: boolean;
-  nodeId: string | null;
-  referenceLevel: "POSE" | "FLOOR";
-  hospitalId?: string;
-  buildingId?: string;
 }
 
 export class SpatialError extends Error {
@@ -126,9 +125,11 @@ export async function listPublishedDestinations(hospitalId: string): Promise<Spa
 
 export async function calculateRoute(input: {
   hospitalId: string;
-  buildingId: string;
+  buildingId?: string;
   sourceNodeId?: string;
   sourceDestinationId?: string;
+  /** A scanned clinova://anchor/... payload (v1.1). The NAVIX key routes from it directly. */
+  sourceAnchorCode?: string;
   destinationNodeId?: string;
   destinationId?: string;
   journeyRef?: string;
@@ -142,6 +143,7 @@ export async function calculateRoute(input: {
     buildingId: input.buildingId,
     sourceNodeId: input.sourceNodeId,
     sourceDestinationId: input.sourceDestinationId,
+    sourceAnchorCode: input.sourceAnchorCode,
     destinationNodeId: input.destinationNodeId,
     destinationId: input.destinationId,
     journeyRef: input.journeyRef,
@@ -152,9 +154,30 @@ export async function calculateRoute(input: {
   });
 }
 
-/** Resolves a scanned clinova://anchor/... QR payload. The spatial service
- *  returns 404 for an anchor of a hospital the key can't reach. */
-export async function resolveAnchor(payload: string): Promise<ResolvedAnchor> {
-  const r = await call<{ anchor: ResolvedAnchor }>("POST", "/anchors/resolve", { payload });
-  return r.anchor;
+/**
+ * Where is this QR marker? The NAVIX key may not call /anchors/resolve
+ * (v1.1 default-deny), so the marker is located by routing from it
+ * (`sourceAnchorCode`) to an arrival point: the response's `start` is the
+ * marker's waypoint. A code from another hospital or an unknown code is a
+ * 404 from the spatial service; a revoked or unmapped marker is NOT_FOUND;
+ * a marker in a restricted area is RESTRICTED. Tries each building's
+ * arrival point so a multi-building hospital still works.
+ */
+export async function locateAnchor(
+  hospitalId: string,
+  qrPayload: string,
+  arrivalPoints: SpatialDestination[]
+): Promise<{ status: "FOUND"; nodeId: string; buildingId: string } | { status: "NOT_FOUND" | "RESTRICTED" | "UNVERIFIED"; reason: string }> {
+  let last: RouteResult | null = null;
+  for (const point of arrivalPoints) {
+    // No buildingId: the spatial service takes the building from the anchor.
+    const r = await calculateRoute({ hospitalId, sourceAnchorCode: qrPayload, destinationId: point.id, wheelchairAccessible: false, avoidStairs: false });
+    last = r;
+    const start = r.start ?? r.nodes?.[0]?.id;
+    if (r.status === "AVAILABLE" && start) return { status: "FOUND", nodeId: start, buildingId: r.buildingId ?? point.buildingId };
+    if (r.status === "RESTRICTED") return { status: "RESTRICTED", reason: r.reason ?? r.status };
+    // A marker in another building than this arrival point: try the next one.
+    if (r.status === "NOT_FOUND" && !/different building/i.test(r.reason ?? "")) return { status: "NOT_FOUND", reason: r.reason ?? r.status };
+  }
+  return { status: "UNVERIFIED", reason: last?.reason ?? "The marker's location could not be confirmed." };
 }

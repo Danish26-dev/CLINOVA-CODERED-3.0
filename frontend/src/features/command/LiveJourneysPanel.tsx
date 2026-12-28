@@ -202,6 +202,7 @@ function JourneyCard({ j, onChange }: { j: StaffJourneyRow; onChange: () => void
             Map v{nav.mapVersion}
             {nav.knownWalkingDistanceMetres != null && ` · ${Math.round(nav.knownWalkingDistanceMetres)} m measured walking`}
             {nav.estimatedWalkingSeconds != null && ` · ~${Math.max(1, Math.round(nav.estimatedWalkingSeconds / 60))} min walking (excludes lifts and waiting)`}
+            {nav.estimateComplete === false && " · partial: some segments (e.g. lift) are not measured"}
           </li>
         </ol>
       )}

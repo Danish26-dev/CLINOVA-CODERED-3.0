@@ -17,7 +17,7 @@
 // =====================================================================
 import { createHash, randomBytes } from "node:crypto";
 import type { AirGent, JourneyStage, NavigationState, PatientJourney } from "../types/domain.js";
-import { calculateRoute, listPublishedDestinations, resolveAnchor, SpatialError, type SpatialDestination } from "./spatialClient.js";
+import { calculateRoute, listPublishedDestinations, locateAnchor, SpatialError, type SpatialDestination } from "./spatialClient.js";
 import { createEscalation, findActiveAppointmentForPatient, getJourney, getJourneyById, patchJourneyOnSite, upsertJourney, writeAuditLog } from "./domainStore.js";
 import { broadcast } from "./realtime.js";
 
@@ -111,8 +111,8 @@ export async function recordGeofence(j: PatientJourney, source: "DEVICE_GEOLOCAT
 export async function confirmArrival(j: PatientJourney, by: { method: "QR_ANCHOR"; qrPayload: string } | { method: "STAFF_CHECKIN"; nodeId?: string }): Promise<PatientJourney> {
   let nodeId: string | null = null;
   if (by.method === "QR_ANCHOR") {
-    const anchor = await resolveAnchorForHospital(j.hospitalId, by.qrPayload);
     const destinations = await listPublishedDestinations(j.hospitalId);
+    const anchor = await resolveAnchorForHospital(j.hospitalId, by.qrPayload, destinations);
     const point = destinations.find((d) => d.nodeId === anchor.nodeId);
     if (!point || !point.airgents.includes("ARRIVA")) {
       throw new JourneyError(422, "not_an_arrival_point", `This QR code is at ${anchor.label}, which is not a hospital arrival point. Scan the code at the entrance or reception.`);
@@ -137,17 +137,24 @@ export async function confirmArrival(j: PatientJourney, by: { method: "QR_ANCHOR
   return routeForPurpose(arrived, "CONSULTATION");
 }
 
-async function resolveAnchorForHospital(hospitalId: string, qrPayload: string) {
-  try {
-    const a = await resolveAnchor(qrPayload);
-    if (a.hospitalId && a.hospitalId !== hospitalId) throw new JourneyError(404, "anchor_not_found", "This QR code doesn't belong to this hospital.");
-    if (!a.nodeId) throw new JourneyError(422, "anchor_without_location", "This QR code isn't linked to a location on the hospital map.");
-    return a;
-  } catch (err) {
+/** Locates a scanned marker on this hospital's published map. Returns the
+ *  waypoint id and a display label for it. */
+async function resolveAnchorForHospital(hospitalId: string, qrPayload: string, destinations?: SpatialDestination[]): Promise<{ nodeId: string; label: string }> {
+  const all = destinations ?? (await listPublishedDestinations(hospitalId));
+  const arrivalPoints = all.filter((d) => d.airgents.includes("ARRIVA"));
+  if (arrivalPoints.length === 0) throw new JourneyError(503, "not_published", "The hospital map has no arrival point yet. Please ask reception.");
+  const located = await locateAnchor(hospitalId, qrPayload, arrivalPoints).catch((err: unknown) => {
+    // 404 = unknown code or another hospital's code (indistinguishable by design).
     if (err instanceof SpatialError && (err.status === 404 || err.status === 400)) throw new JourneyError(404, "anchor_not_found", "This QR code isn't recognised for this hospital.");
-    if (err instanceof SpatialError && err.status === 410) throw new JourneyError(410, "anchor_revoked", err.message);
     throw err;
+  });
+  if (located.status !== "FOUND") {
+    if (located.status === "NOT_FOUND") throw new JourneyError(410, "anchor_unavailable", "This QR marker is no longer in use. Please scan another marker or ask staff.");
+    if (located.status === "RESTRICTED") throw new JourneyError(403, "anchor_restricted", "This marker is in a staff-only area.");
+    throw new JourneyError(422, "anchor_unverified", "We couldn't confirm where this marker is. Please ask staff.");
   }
+  const label = all.find((d) => d.nodeId === located.nodeId)?.name ?? "this location";
+  return { nodeId: located.nodeId, label };
 }
 
 // ---------------------------------------------------------------------
@@ -240,7 +247,10 @@ export async function routeForPurpose(
     knownWalkingDistanceMetres: route.knownWalkingDistanceMetres ?? null,
     distanceMetres: route.distanceMetres ?? null,
     estimatedWalkingSeconds: route.estimatedWalkingSeconds ?? null,
+    estimateComplete: route.estimateComplete ?? (route.distanceMetres != null),
   };
+  // Never present anything but AVAILABLE as a route. RESTRICTED, NO_ROUTE,
+  // NOT_PUBLISHED, NOT_FOUND, AMBIGUOUS and BUILDING_REQUIRED all go to staff.
   if (route.status !== "AVAILABLE") return failNavigation(j, nav, route.status === "RESTRICTED" ? "high" : "medium");
 
   const next = await patchJourneyOnSite(

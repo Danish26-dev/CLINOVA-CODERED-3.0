@@ -18,6 +18,8 @@ export interface NavigationState {
   knownWalkingDistanceMetres?: number | null;
   distanceMetres?: number | null;
   estimatedWalkingSeconds?: number | null;
+  /** False when a segment (e.g. a lift ride) was never measured. */
+  estimateComplete?: boolean;
   wheelchairAccessible: boolean;
   calculatedAt: string;
   completedAt?: string | null;

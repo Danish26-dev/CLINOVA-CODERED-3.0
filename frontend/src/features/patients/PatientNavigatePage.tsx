@@ -139,7 +139,8 @@ export function PatientNavigatePage() {
                 </p>
                 <p className="mt-1 text-xl font-semibold">{nav.destinationName}</p>
                 <p className="mt-1 text-xs text-cool-grey">
-                  {nav.knownWalkingDistanceMetres != null && `${Math.round(nav.knownWalkingDistanceMetres)} m of walking`}
+                  {/* Only state a total when every segment was measured (contract v1.1: estimateComplete). */}
+                  {nav.estimateComplete && nav.distanceMetres != null ? `About ${Math.round(nav.distanceMetres)} m` : "Follow the steps below"}
                   {nav.floorTransitions.length > 0 && ` · ${nav.floorTransitions.length} floor change`}
                   {wheelchair && " · wheelchair accessible"}
                 </p>
