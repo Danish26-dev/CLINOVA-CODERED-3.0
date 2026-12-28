@@ -64,11 +64,14 @@ export function PatientNavigatePage() {
     }
   };
 
-  const onCode = (payload: string) => {
+  const onCode = (raw: string) => {
     const mode = scan;
     setScan(null);
-    if (mode === "arrive") run(() => api.arrive(payload.trim()));
-    if (mode === "reached") run(() => api.reached(payload.trim()));
+    // The scanner also accepts the short code printed under the QR (cla_…).
+    const code = raw.trim();
+    const payload = code.startsWith("clinova://anchor/") ? code : `clinova://anchor/${code}`;
+    if (mode === "arrive") run(() => api.arrive(payload));
+    if (mode === "reached") run(() => api.reached(payload));
   };
 
   if (error) {
