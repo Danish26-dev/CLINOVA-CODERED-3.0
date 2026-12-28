@@ -37,7 +37,7 @@ export function buildDeps(cfg: Config, overrides: Partial<Pick<Deps, "store" | "
       objects = new GcsObjectStore(cfg.storageBucket, cfg.projectId);
     } else objects = new MemoryObjectStore();
   }
-  return { cfg, store, objects, events: new EventBus(cfg) };
+  return { cfg, store, objects, events: new EventBus(cfg, store) };
 }
 
 export function createApp(deps: Deps): Built {
@@ -395,6 +395,18 @@ export function createApp(deps: Deps): Built {
     assertHospital(requireKey(req), hospitalId);
     const since = Number(req.query.since) || 0;
     res.json({ events: deps.events.since(hospitalId, since) });
+  }));
+
+  // Delivery status of webhook events, and a manual/scheduled retry of anything that is due.
+  v1.get("/events/outbox", wrap(async (req, res) => {
+    const p = requireReviewer(req);
+    const hospitalId = z.string().min(1).parse(req.query.hospitalId);
+    assertHospital(p, hospitalId);
+    res.json({ webhookEnabled: deps.events.webhookEnabled, events: await deps.events.outbox(hospitalId) });
+  }));
+  v1.post("/events/sweep", wrap(async (req, res) => {
+    requireReviewer(req);
+    res.json(await deps.events.sweep(Math.min(200, Number(req.query.limit) || 50)));
   }));
 
   // ================= demo data =================

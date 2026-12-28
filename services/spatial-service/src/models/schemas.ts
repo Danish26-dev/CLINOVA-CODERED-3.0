@@ -222,11 +222,16 @@ export const LocationInput = z.object({
 // ---------- routing ----------
 export const RouteRequest = z.object({
   hospitalId: id,
-  buildingId: id,
+  /** Optional. Omit it and the service finds the one published building that contains the start and destination. */
+  buildingId: id.optional(),
   sourceNodeId: id.optional(),
   sourceDestinationId: id.optional(),
+  sourceName: z.string().trim().min(1).max(120).optional(),
+  /** A scanned QR payload (clinova://anchor/cla_...). Resolves to the waypoint the marker is attached to. */
+  sourceAnchorCode: z.string().min(8).max(200).optional(),
   destinationNodeId: id.optional(),
   destinationId: id.optional(),
+  destinationName: z.string().trim().min(1).max(120).optional(),
   /** Optional: lets the core app correlate the request with a patient journey. Opaque, never a patient identifier from the clinical record. */
   journeyRef: z.string().max(120).optional(),
   accessibility: z
@@ -237,7 +242,8 @@ export const RouteRequest = z.object({
   blockedEdgeIds: z.array(id).max(200).default([]),
   alternatives: z.number().int().min(0).max(3).default(0),
   version: z.number().int().min(1).optional(),
-});
+}).refine((r) => !!(r.sourceNodeId || r.sourceDestinationId || r.sourceName || r.sourceAnchorCode), { message: "Give a start: sourceNodeId, sourceDestinationId, sourceName or sourceAnchorCode.", path: ["sourceNodeId"] })
+  .refine((r) => !!(r.destinationNodeId || r.destinationId || r.destinationName), { message: "Give a destination: destinationNodeId, destinationId or destinationName.", path: ["destinationId"] });
 export type RouteRequest = z.infer<typeof RouteRequest>;
 
 export const PublishInput = z.object({

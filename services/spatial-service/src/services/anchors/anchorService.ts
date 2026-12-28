@@ -60,7 +60,7 @@ export class AnchorService {
     if (existing && existing.hospitalId !== anchor.hospitalId) throw conflict("Anchor id already in use.");
     await this.d.store.set(COL.anchors, anchor.id, anchor);
     await audit(this.d.store, anchor.hospitalId, actor, "anchor.create", "anchor", anchor.id, { type: anchor.type });
-    this.d.events.publish("spatial.anchor.registered", anchor.hospitalId, { buildingId: anchor.buildingId, floorId: anchor.floorId }, { anchorId: anchor.id, type: anchor.type, persistent: anchor.persistent });
+    await this.d.events.publish("spatial.anchor.registered", anchor.hospitalId, { buildingId: anchor.buildingId, floorId: anchor.floorId }, { anchorId: anchor.id, type: anchor.type, persistent: anchor.persistent });
     return anchor;
   }
 

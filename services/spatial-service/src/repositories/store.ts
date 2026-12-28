@@ -101,6 +101,7 @@ export const COL = {
   sessions: "spatial_mapping_sessions",
   assets: "spatial_assets",
   audit: "spatial_audit_logs",
+  events: "spatial_event_outbox",
 } as const;
 
 /** Graph documents (waypoints, edges, destinations) are keyed by map + client id. */

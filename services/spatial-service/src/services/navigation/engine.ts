@@ -41,6 +41,41 @@ function buildAdjacency(g: RouteGraph, req: Pick<RouteRequest, "accessibility" |
   return adj;
 }
 
+/** Binary min-heap ordered by cost, then node id, so ties are deterministic. */
+class MinHeap {
+  private a: Array<[number, string]> = [];
+  get size() { return this.a.length; }
+  private less(i: number, j: number) { const x = this.a[i], y = this.a[j]; return x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]); }
+  push(cost: number, id: string) {
+    this.a.push([cost, id]);
+    let i = this.a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!this.less(i, p)) break;
+      [this.a[i], this.a[p]] = [this.a[p], this.a[i]];
+      i = p;
+    }
+  }
+  pop(): [number, string] {
+    const top = this.a[0];
+    const last = this.a.pop()!;
+    if (this.a.length) {
+      this.a[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i;
+        if (l < this.a.length && this.less(l, m)) m = l;
+        if (r < this.a.length && this.less(r, m)) m = r;
+        if (m === i) break;
+        [this.a[i], this.a[m]] = [this.a[m], this.a[i]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
 const weight = (e: GraphEdge) => (e.distanceM ?? (e.traversal === "WALK" ? 1 : VERTICAL_WEIGHT[e.traversal]));
 
 /** Dijkstra over the published graph. Deterministic: ties break on node id. */
@@ -55,19 +90,21 @@ export function shortestPath(
   const dist = new Map<string, number>([[src, 0]]);
   const prev = new Map<string, Arc>();
   const done = new Set<string>();
-  const heap: Array<[number, string]> = [[0, src]];
-  while (heap.length) {
-    heap.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
-    const [d, u] = heap.shift()!;
+  const heap = new MinHeap();
+  heap.push(0, src);
+  while (heap.size) {
+    const [d, u] = heap.pop();
     if (done.has(u)) continue;
     done.add(u);
     if (u === dst) break;
-    for (const arc of adj.get(u) ?? []) {
+    // Neighbours in id order so equal-cost choices never depend on the order edges were stored.
+    const arcs = [...(adj.get(u) ?? [])].sort((a, b) => a.to.localeCompare(b.to) || a.edge.id.localeCompare(b.edge.id));
+    for (const arc of arcs) {
       const nd = d + weight(arc.edge);
       if (nd < (dist.get(arc.to) ?? Infinity)) {
         dist.set(arc.to, nd);
         prev.set(arc.to, arc);
-        heap.push([nd, arc.to]);
+        heap.push(nd, arc.to);
       }
     }
   }

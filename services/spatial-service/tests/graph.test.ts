@@ -357,7 +357,7 @@ describe("NAVIX routing on the demo hospital", () => {
 
   it("validates input and enforces hospital scope for NAVIX", async () => {
     assert.equal((await route({ destinationNodeId: "NOPE" })).status, 404);
-    assert.equal((await route({})).status, 404, "no destination given");
+    assert.equal((await route({})).status, 400, "no destination given is a validation error");
     assert.equal((await route({ destinationNodeId: "F-CARDIOLOGY" }, OTHER_KEY)).status, 403);
     assert.equal((await s.call("POST", "/api/v1/routes/calculate", { key: null, body: {} })).status, 401);
     assert.equal((await s.call("POST", "/api/v1/routes/calculate", { key: DEV_SERVICE_KEY, body: { hospitalId: DEMO_HOSPITAL_ID } })).status, 400);

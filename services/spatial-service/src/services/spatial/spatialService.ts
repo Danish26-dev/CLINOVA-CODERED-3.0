@@ -108,6 +108,7 @@ export class SpatialService {
     const now = nowIso();
     const m: MapDoc = { id, hospitalId, buildingId, name: `${b.name} map`, status: "DRAFT", draftRevision: 0, publishedVersion: null, createdAt: now, updatedAt: now };
     await this.d.store.set(COL.maps, id, m);
+    await this.d.events.publish("spatial.map.created", hospitalId, { buildingId }, { mapId: id });
     return m;
   }
 
@@ -162,7 +163,7 @@ export class SpatialService {
     const report = validateGraph(this.snapshot(g));
     if (persist) {
       await this.d.store.set(COL.maps, mapId, { ...g.map, lastValidation: report });
-      this.d.events.publish("spatial.route.validated", g.map.hospitalId, { buildingId: g.map.buildingId }, { mapId, valid: report.valid, errors: report.errors, warnings: report.warnings });
+      await this.d.events.publish("spatial.route.validated", g.map.hospitalId, { buildingId: g.map.buildingId }, { mapId, valid: report.valid, errors: report.errors, warnings: report.warnings });
       await audit(this.d.store, g.map.hospitalId, actor, "map.validate", "map", mapId, { valid: report.valid, errors: report.errors });
     }
     return report;
@@ -243,6 +244,11 @@ export class SpatialService {
 
     const next = await this.touch(map);
     await audit(this.d.store, map.hospitalId, actor, "map.edit", "map", mapId, { nodes: patch.nodes.length, edges: patch.edges.length, destinations: patch.destinations.length });
+    await this.d.events.publish("spatial.pathway.updated", map.hospitalId, { buildingId: map.buildingId }, {
+      mapId, status: next.status, draftRevision: next.draftRevision,
+      nodesChanged: patch.nodes.length, edgesChanged: patch.edges.length, destinationsChanged: patch.destinations.length,
+      nodesDeleted: patch.deletedNodeIds.length, edgesDeleted: patch.deletedEdgeIds.length,
+    });
     return { map: next, counts: { nodes: patch.nodes.length, edges: patch.edges.length, destinations: patch.destinations.length, anchors: patch.anchors.length } };
   }
 
@@ -371,7 +377,7 @@ export class SpatialService {
     const fresh = await this.getMap(mapId);
     const next: MapDoc = { ...fresh, status: "APPROVED", reviewedAt: nowIso(), reviewedBy: actor, rejectionReason: undefined };
     await this.d.store.set(COL.maps, mapId, next);
-    this.d.events.publish("spatial.route.approved", m.hospitalId, { buildingId: m.buildingId }, { mapId });
+    await this.d.events.publish("spatial.route.approved", m.hospitalId, { buildingId: m.buildingId }, { mapId });
     await audit(this.d.store, m.hospitalId, actor, "map.approve", "map", mapId);
     return { map: next, report };
   }
@@ -381,7 +387,7 @@ export class SpatialService {
     if (m.status !== "SUBMITTED") throw conflict(`Only a submitted map can be rejected (status is ${m.status}).`);
     const next: MapDoc = { ...m, status: "REJECTED", reviewedAt: nowIso(), reviewedBy: actor, rejectionReason: reason };
     await this.d.store.set(COL.maps, mapId, next);
-    this.d.events.publish("spatial.route.rejected", m.hospitalId, { buildingId: m.buildingId }, { mapId });
+    await this.d.events.publish("spatial.route.rejected", m.hospitalId, { buildingId: m.buildingId }, { mapId });
     await audit(this.d.store, m.hospitalId, actor, "map.reject", "map", mapId, { reason });
     return next;
   }
@@ -431,7 +437,7 @@ export class SpatialService {
     await this.archiveCurrent(mapId);
     await this.d.store.set(COL.versions, doc.id, doc);
     await this.d.store.set(COL.maps, mapId, { ...g.map, publishedVersion: version, lastValidation: report, updatedAt: nowIso() });
-    this.d.events.publish("spatial.route.published", m.hospitalId, { buildingId: m.buildingId }, { mapId, version });
+    await this.d.events.publish("spatial.route.published", m.hospitalId, { buildingId: m.buildingId }, { mapId, version });
     await audit(this.d.store, m.hospitalId, actor, "map.publish", "map", mapId, { version, replaced: current?.version ?? null });
     return doc;
   }
@@ -446,7 +452,7 @@ export class SpatialService {
     await this.archiveCurrent(mapId);
     await this.d.store.set(COL.versions, doc.id, doc);
     await this.d.store.set(COL.maps, mapId, { ...m, publishedVersion: version, updatedAt: nowIso() });
-    this.d.events.publish("spatial.route.rolledback", m.hospitalId, { buildingId: m.buildingId }, { mapId, version, rolledBackFrom: toVersion });
+    await this.d.events.publish("spatial.route.rolledback", m.hospitalId, { buildingId: m.buildingId }, { mapId, version, rolledBackFrom: toVersion });
     await audit(this.d.store, m.hospitalId, actor, "map.rollback", "map", mapId, { toVersion, newVersion: version });
     return doc;
   }
