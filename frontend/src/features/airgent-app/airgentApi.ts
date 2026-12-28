@@ -1,4 +1,4 @@
-import type { AirGent, Deployment, FloorPoint } from "./agents";
+import type { AirGent, Deployment, FloorPoint, TrackingMode } from "./agents";
 
 const API = import.meta.env.VITE_BACKEND_URL || "";
 
@@ -41,7 +41,7 @@ export function operatorApi(token: string) {
     session: () => req<DeploySession>("GET", "/api/deploy-session", h),
     details: (body: { destinationName?: string | null; gps?: Deployment["gps"] }) => req<{ ok: true }>("POST", "/api/deploy-session/details", h, body),
     photo: (agent: AirGent, blob: Blob) => req<{ ok: true }>("PUT", `/api/deploy-session/photos/${agent}`, h, undefined, blob),
-    deploy: (body: { path: FloorPoint[]; agents: Array<{ agent: AirGent; pointIndex: number }>; destinationName: string | null; gps: Deployment["gps"] }) =>
+    deploy: (body: { path: FloorPoint[]; agents: Array<{ agent: AirGent; pointIndex: number }>; destinationName: string | null; gps: Deployment["gps"]; trackingMode: TrackingMode }) =>
       req<{ deployment: Deployment & { pointCount: number } }>("POST", "/api/deploy-session/deploy", h, body),
   };
 }

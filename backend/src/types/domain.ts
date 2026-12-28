@@ -146,6 +146,8 @@ export interface AirgentDeployment {
   agents: Array<{ agent: AirGent; position: FloorPoint | null; pointIndex: number | null; hasPhoto: boolean }>;
   path: FloorPoint[];
   pathLengthM: number;
+  /** How the path was recorded: ARCore ("ar") or steps + compass ("compass", phones without ARCore). */
+  trackingMode?: "ar" | "compass";
   tokenHash: string | null;
   tokenExpiresAt: string | null;
   createdAt: unknown;

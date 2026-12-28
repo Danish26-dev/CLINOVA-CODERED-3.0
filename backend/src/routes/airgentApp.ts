@@ -110,6 +110,7 @@ const SavePath = z.object({
   agents: z.array(z.object({ agent: Agent, pointIndex: z.number().int().min(0) })).length(5),
   destinationName: z.string().min(2).max(60).nullable(),
   gps: Gps.nullable(),
+  trackingMode: z.enum(["ar", "compass"]).optional(),
 });
 airgentAppRouter.post("/deploy-session/deploy", operatorLimiter, requireFirestore, async (req, res) => {
   try {

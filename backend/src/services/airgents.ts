@@ -109,7 +109,7 @@ function pathLength(points: FloorPoint[]): number {
  *  deployment for its destination (any previous one is archived). */
 export async function deployPath(
   d: AirgentDeployment,
-  input: { path: FloorPoint[]; agents: Array<{ agent: AirGent; pointIndex: number }>; destinationName: string | null; gps: AirgentDeployment["gps"] }
+  input: { path: FloorPoint[]; agents: Array<{ agent: AirGent; pointIndex: number }>; destinationName: string | null; gps: AirgentDeployment["gps"]; trackingMode?: "ar" | "compass" }
 ): Promise<AirgentDeployment> {
   if (input.path.length < 2) throw new JourneyError(400, "path_too_short", "Walk a little further before stopping: the path needs at least two points.");
   const placed = new Map(input.agents.map((a) => [a.agent, a.pointIndex]));
@@ -133,6 +133,8 @@ export async function deployPath(
     status: "ACTIVE",
     path: input.path,
     pathLengthM: pathLength(input.path),
+    // "ar": ARCore frame from ARRIVA's spot. "compass": metres east (x) / south (z) from ARRIVA, by steps + compass.
+    trackingMode: input.trackingMode ?? "ar",
     agents,
     destinationName: input.destinationName,
     gps: input.gps ?? d.gps ?? null,

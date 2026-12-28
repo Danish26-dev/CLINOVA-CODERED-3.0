@@ -8,6 +8,7 @@ import { visitApi, AppApiError, type Booking, type CheckedIn, type VisitSummary 
 import { animateAgent, arSupported, buildPath, createAgent, floorDistance, startAr, waitForElement, type AgentObject, type ArRuntime } from "./arScene";
 import { enableNotifications, gpsDistanceM, notificationsState, notify, setupPwa, speak } from "./pwa";
 import { Shell } from "./DeployPage";
+import { startWalk, type WalkRuntime, type WalkStatus } from "./walkMode";
 
 const SAYS: Record<AirGent, string> = {
   ARRIVA: "You're checked in. Follow the line; I'll pass you to NAVIX.",
@@ -45,6 +46,12 @@ export function VisitPage() {
   const triggered = useRef<Set<AirGent>>(new Set());
   const agentObjs = useRef<AgentObject[]>([]);
   const lastUi = useRef(0);
+  const walkRef = useRef<WalkRuntime | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [compass, setCompass] = useState(false);
+  const [walkInfo, setWalkInfo] = useState<WalkStatus | null>(null);
+  useEffect(() => () => walkRef.current?.end(), []);
 
   // ---------------- load + resume ----------------
   useEffect(() => {
@@ -178,10 +185,40 @@ export function VisitPage() {
     triggered.current = new Set();
     setMet([]);
     setToast(null);
+    // Compass paths need compass mode; AR paths use ARCore when the phone has it.
+    const useCompass = !simulate && (dep.trackingMode === "compass" || !(await arSupported()));
+    setCompass(useCompass);
     setStep("ar");
     if (simulate) return simulateWalk(dep);
+    if (useCompass) {
+      try {
+        await waitForElement(overlayRef);
+        const placements = dep.agents.filter((a) => a.pointIndex != null).map((a) => ({ agent: a.agent, pointIndex: a.pointIndex! }));
+        const agents = dep.agents.filter((a) => a.position).map((a) => ({ agent: a.agent, position: a.position! }));
+        walkRef.current = await startWalk({
+          video: videoRef.current!,
+          canvas: canvasRef.current!,
+          scene: () => ({ path: dep.path, placements, agents }),
+          onFrame: (rt, pos) => {
+            if (rt.status.heading != null) checkAgents({ x: pos.x, z: pos.z });
+            const t = performance.now();
+            if (t - lastWalkUi.current > 400) {
+              lastWalkUi.current = t;
+              setWalkInfo({ ...rt.status });
+            }
+          },
+          onEnd: () => {
+            walkRef.current = null;
+          },
+        });
+        if (dep.trackingMode !== "compass") setNotice("This path was drawn in AR mode; on this phone the positions are approximate.");
+      } catch (e) {
+        setStep("checked-in");
+        setNotice(e instanceof Error ? e.message : "Could not open the camera.");
+      }
+      return;
+    }
     try {
-      if (!(await arSupported())) throw new Error("AR needs Chrome on an Android phone with Google Play Services for AR.");
       const overlay = await waitForElement(overlayRef);
       const rt = await startAr({
         overlay,
@@ -213,6 +250,13 @@ export function VisitPage() {
     }, 60);
   };
 
+  const lastWalkUi = useRef(0);
+  const exitCamera = () => {
+    if (rtRef.current) return rtRef.current.end();
+    walkRef.current?.end();
+    setStep("checked-in");
+  };
+
   const leaveVisit = () => {
     localStorage.removeItem(storeKey);
     setVisit(null);
@@ -226,14 +270,29 @@ export function VisitPage() {
 
   if (step === "ar") {
     return (
-      <div ref={overlayRef} className="fixed inset-0 z-50 flex flex-col justify-between p-4 text-pure-white" style={{ background: simulate ? "#0B1020" : "transparent" }}>
-        <div className="flex items-start justify-between gap-2">
+      <div ref={overlayRef} className="fixed inset-0 z-50 flex flex-col justify-between p-4 text-pure-white" style={{ background: simulate ? "#0B1020" : compass ? "#000" : "transparent" }}>
+        {compass && (
+          <>
+            <video ref={videoRef} playsInline muted autoPlay className="absolute inset-0 h-full w-full object-cover" />
+            <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+          </>
+        )}
+        <div className="relative z-10 flex items-start justify-between gap-2">
           <div className="flex gap-1 rounded-2xl bg-black/60 p-2">
             {AGENTS.map((a) => <AgentAvatar key={a} agent={a} size={30} dim={!met.includes(a)} />)}
           </div>
-          <button onClick={() => (rtRef.current ? rtRef.current.end() : setStep("checked-in"))} className="rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">Exit</button>
+          <button onClick={exitCamera} className="rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">Exit</button>
         </div>
-        <div className="space-y-2">
+        <div className="relative z-10 space-y-2">
+          {compass && walkInfo && (
+            <p className="mx-auto w-fit rounded-full bg-black/55 px-3 py-1 text-[10px] text-pure-white/70">
+              {walkInfo.heading == null ? "Waiting for the compass… wave the phone in a figure 8" : `Hold the phone upright · ${walkInfo.steps} steps`}
+              {walkInfo.camera ? "" : " · camera off"}
+            </p>
+          )}
+          {compass && (
+            <button onClick={() => walkRef.current?.addStep()} className="mx-auto block rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">+1 step</button>
+          )}
           {nextInfo && (
             <p className="mx-auto w-fit rounded-full bg-black/55 px-4 py-2 text-sm">
               <span style={{ color: AGENT_COLOR[nextInfo.agent] }}>{nextInfo.agent}</span> in about {Math.max(0, nextInfo.m).toFixed(0)} m · follow the line
@@ -338,7 +397,7 @@ export function VisitPage() {
         <>
           <Card>
             <p className="text-sm font-semibold">Start at ARRIVA</p>
-            <p className="mt-1 text-xs text-secondary-text">Stand where this photo was taken and face the same way, then open the camera. Your AirGents will appear along the line.</p>
+            <p className="mt-1 text-xs text-secondary-text">{dep.trackingMode === "compass" ? "Stand where this photo was taken, hold the phone upright and open the camera. Walk at a normal pace; your AirGents appear along the line." : "Stand where this photo was taken and face the same way, then open the camera. Your AirGents will appear along the line."}</p>
             {dep.agents.find((a) => a.agent === "ARRIVA")?.hasPhoto && (
               <img src={visitApi.photoUrl(hospitalId, dep.deploymentId, "ARRIVA")} alt="ARRIVA's spot" className="mt-3 aspect-[4/3] w-full rounded-xl object-cover" />
             )}
