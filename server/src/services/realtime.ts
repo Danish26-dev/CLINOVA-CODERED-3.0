@@ -18,7 +18,9 @@ export type ClinovaEventType =
   | "clinova:tool:completed"
   | "clinova:call:completed"
   | "clinova:call:failed"
-  | "clinova:escalation:created";
+  | "clinova:escalation:created"
+  | "clinova:escalation:updated"
+  | "clinova:journey:updated";
 
 export interface ClinovaEventEnvelope<TPayload = Record<string, unknown>> {
   eventId: string;
@@ -29,7 +31,16 @@ export interface ClinovaEventEnvelope<TPayload = Record<string, unknown>> {
   payload: TPayload;
 }
 
-/** Broadcasts one typed, sanitised event to every connected CLINOVA Command client. */
+/** Room name for hospital-scoped broadcast. A client joins this room after
+ *  announcing which hospital it's viewing (see index.ts connection handler),
+ *  so one hospital's calls are never delivered to another hospital's
+ *  dashboard session. */
+export function hospitalRoom(hospitalId: string): string {
+  return `hospital:${hospitalId}`;
+}
+
+/** Broadcasts one typed, sanitised event to clients subscribed to this
+ *  hospital's room only (hospital-level isolation for live events). */
 export function broadcast<TPayload = Record<string, unknown>>(
   type: ClinovaEventType,
   callId: string,
@@ -45,5 +56,5 @@ export function broadcast<TPayload = Record<string, unknown>>(
     type,
     payload,
   };
-  io.emit(type, envelope);
+  io.to(hospitalRoom(hospitalId)).emit(type, envelope);
 }
