@@ -228,15 +228,21 @@ export const useLiveCallStore = create<LiveCallState>((set, get) => {
       socket.on("clinova:tool:completed", (env: Envelope<{ toolCallId: string; toolName: string; ok: boolean; result?: string }>) => upsertTool(env, env.payload.ok ? "completed" : "failed"));
 
       socket.on("clinova:journey:updated", (env: Envelope<{ patientId: string }>) => {
-        set({ sessions: upsert(get().sessions, env.callId, env.hospitalId, { patientId: env.payload.patientId }) });
+        // Journey events also come from on-site navigation, where the
+        // envelope id is a journey id, not a call id: only update calls
+        // that already exist, never create a phantom call.
+        if (get().sessions.some((s) => s.callId === env.callId)) {
+          set({ sessions: get().sessions.map((s) => (s.callId === env.callId ? { ...s, patientId: env.payload.patientId } : s)) });
+        }
         loadJourney(env.payload.patientId);
       });
 
       socket.on("clinova:escalation:created", (env: Envelope<{ escalationId: string; urgency: LiveEscalation["urgency"]; reason: string; summary: string }>) => {
+        const isCall = get().sessions.some((s) => s.callId === env.callId) || !env.payload.reason.startsWith("navix:");
         const escalation: LiveEscalation = {
           escalationId: env.payload.escalationId,
           hospitalId: env.hospitalId,
-          callId: env.callId,
+          callId: isCall ? env.callId : null,
           patientId: null,
           reason: env.payload.reason,
           urgency: env.payload.urgency,
@@ -247,7 +253,8 @@ export const useLiveCallStore = create<LiveCallState>((set, get) => {
         };
         set({
           escalations: [escalation, ...get().escalations.filter((e) => e.escalationId !== escalation.escalationId)],
-          sessions: upsert(get().sessions, env.callId, env.hospitalId, { escalationStatus: "open" }),
+          // NAVIX escalations belong to an on-site journey, not a call.
+          sessions: isCall ? upsert(get().sessions, env.callId, env.hospitalId, { escalationStatus: "open" }) : get().sessions,
         });
       });
       socket.on("clinova:escalation:updated", (env: Envelope<{ escalationId: string; status: LiveEscalation["status"]; assignedStaffId: string | null }>) =>

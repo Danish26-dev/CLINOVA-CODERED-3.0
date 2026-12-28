@@ -2,6 +2,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { StatusPill, DemoBadge } from "../../components/ui/Badges";
 import { AirGentIcon } from "../../components/ui/AirGentIcon";
 import type { AirGentId } from "../../models";
+import { LiveJourneysPanel } from "./LiveJourneysPanel";
 
 const STAGE_LABELS: Record<string, string> = {
   registration: "Registration",
@@ -21,6 +22,12 @@ export function JourneysPage() {
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold text-midnight-navy">Patient Journeys</h1>
+      </div>
+      <div className="mt-6">
+        <LiveJourneysPanel />
+      </div>
+      <div className="mt-10 flex flex-wrap items-center gap-2 border-t border-cool-grey pt-8">
+        <p className="text-sm font-semibold text-body-text">Demonstration journeys</p>
         <DemoBadge label="Seeded Demo Patients" />
       </div>
 
