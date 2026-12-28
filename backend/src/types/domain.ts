@@ -97,9 +97,9 @@ export type AirGent = "ARRIVA" | "NAVIX" | "CONSULTA" | "SERVIX" | "CONTINUA";
  *  staff check-in. */
 export interface ArrivalState {
   status: "NOT_ARRIVED" | "NEAR_HOSPITAL" | "CONFIRMED";
-  geofenceSource?: "DEVICE_GEOLOCATION" | "DEMO_SIMULATION" | null;
+  geofenceSource?: "DEVICE_GEOLOCATION" | "DEMO_SIMULATION" | "NOT_AVAILABLE" | null;
   geofenceAt?: string | null;
-  confirmedBy?: "QR_ANCHOR" | "STAFF_CHECKIN" | null;
+  confirmedBy?: "QR_ANCHOR" | "STAFF_CHECKIN" | "LAST4_BOOKING" | null;
   confirmedAt?: string | null;
   confirmedNodeId?: string | null;
 }
@@ -128,6 +128,29 @@ export interface NavigationState {
   calculatedAt: string;
   completedAt?: string | null;
   completedBy?: "QR_ANCHOR" | "STAFF" | null;
+}
+
+/** A point in the AR session's floor frame (metres): origin = where the
+ *  operator started at the ARRIVA spot, -z = the direction they faced. */
+export type FloorPoint = [number, number, number];
+
+/** On-site AirGent deployment recorded with the operator PWA. */
+export interface AirgentDeployment {
+  deploymentId: string;
+  hospitalId: string;
+  status: "DRAFT" | "ACTIVE" | "ARCHIVED";
+  /** Department the recorded path leads to (matched to bookings). */
+  destinationName: string | null;
+  /** Entrance GPS from the operator's phone: centre of the hospital geofence. */
+  gps: { lat: number; lng: number; accuracyM: number } | null;
+  agents: Array<{ agent: AirGent; position: FloorPoint | null; pointIndex: number | null; hasPhoto: boolean }>;
+  path: FloorPoint[];
+  pathLengthM: number;
+  tokenHash: string | null;
+  tokenExpiresAt: string | null;
+  createdAt: unknown;
+  updatedAt: unknown;
+  deployedAt?: string | null;
 }
 
 export interface AgentTimelineEntry {

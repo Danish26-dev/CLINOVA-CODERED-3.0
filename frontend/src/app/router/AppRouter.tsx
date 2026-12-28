@@ -43,6 +43,11 @@ import { PatientReceptionPage } from "../../features/patients/PatientReceptionPa
 import { MobileSpatialMappingPage } from "../../features/spatial-studio/MobileSpatialMappingPage";
 import { SpatialStudioPage } from "../../features/spatial-studio/SpatialStudioPage";
 import { PatientNavigatePage } from "../../features/patients/PatientNavigatePage";
+import { AppHomePage } from "../../features/airgent-app/AppHomePage";
+import { DeployPage } from "../../features/airgent-app/DeployPage";
+import { VisitPage } from "../../features/airgent-app/VisitPage";
+import { ArTestPage } from "../../features/airgent-app/ArTestPage";
+import { DeployAirgentsPage } from "../../features/command/DeployAirgentsPage";
 import { ArDiagnosticsPage } from "../../features/spatial-studio/ArDiagnosticsPage";
 
 import { NotFoundPage } from "../../features/landing/NotFoundPage";
@@ -91,6 +96,7 @@ export function AppRouter() {
           <Route path="reception" element={<ReceptionPage />} />
           <Route path="airgents" element={<AirGentsPage />} />
           <Route path="journeys" element={<JourneysPage />} />
+          <Route path="deploy-airgents" element={<DeployAirgentsPage />} />
           <Route path="spatial" element={<CommandSpatialPage />} />
           <Route path="spatial-studio" element={<SpatialStudioPage />} />
           <Route path="appointments" element={<AppointmentsPage />} />
@@ -122,6 +128,11 @@ export function AppRouter() {
         {/* ---- mobile spatial mapping PWA (not role-gated: opened via a shared link/token) ---- */}
         <Route path="/spatial-map/diagnostics" element={<ArDiagnosticsPage />} />
         <Route path="/spatial-map/:sessionToken" element={<MobileSpatialMappingPage />} />
+        {/* ---- CLINOVA AirGent PWA (installable, scope /app/) ---- */}
+        <Route path="/app" element={<AppHomePage />} />
+        <Route path="/app/deploy/:token" element={<DeployPage />} />
+        <Route path="/app/ar-test" element={<ArTestPage />} />
+        <Route path="/app/visit/:hospitalId" element={<VisitPage />} />
         {/* ---- patient on-site navigation (not role-gated: opened via the link reception issues) ---- */}
         <Route path="/patient/navigate/:token" element={<PatientNavigatePage />} />
 

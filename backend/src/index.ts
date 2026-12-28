@@ -11,6 +11,7 @@ import { callsRouter } from "./routes/calls.js";
 import { vapiWebhookRouter, registerVapiWebhookRoute } from "./routes/vapiWebhook.js";
 import { journeyNavigationRouter } from "./routes/journeyNavigation.js";
 import { spatialEventsHandler } from "./routes/spatialEvents.js";
+import { airgentAppRouter, uploadAgentPhoto } from "./routes/airgentApp.js";
 import { attachRealtimeServer } from "./services/realtime.js";
 import { rateLimit } from "./middleware/rateLimit.js";
 import { ensureHospitalSeed, ensureKnowledgeSeed } from "./services/domainStore.js";
@@ -41,6 +42,12 @@ app.post("/api/spatial/events", rateLimit({ windowMs: 60_000, max: 600 }), expre
     if (!res.headersSent) res.status(500).json({ error: "internal_error" });
   });
 });
+// Operator PWA photo upload: raw image bytes (before express.json).
+app.put("/api/deploy-session/photos/:agent", rateLimit({ windowMs: 60_000, max: 30 }), express.raw({ type: ["image/jpeg", "image/png", "image/webp"], limit: "1mb" }), (req, res) => {
+  uploadAgentPhoto(req, res).catch(() => !res.headersSent && res.status(500).json({ error: "internal_error" }));
+});
+// Path uploads can be a few thousand points.
+app.use("/api/deploy-session/deploy", express.json({ limit: "2mb" }));
 app.use(express.json({ limit: "1mb" }));
 
 // ---- API routes ----
@@ -51,6 +58,7 @@ app.use("/api", (req, res, next) => (req.path.startsWith("/vapi/") || req.path =
 app.use("/api", healthRouter);
 app.use("/api", callsRouter);
 app.use("/api", journeyNavigationRouter);
+app.use("/api", airgentAppRouter);
 registerVapiWebhookRoute();
 app.use("/api/vapi", vapiWebhookRouter);
 
