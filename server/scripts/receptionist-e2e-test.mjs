@@ -151,6 +151,11 @@ async function main() {
     check("staff can acknowledge escalation", ackBody.escalation?.status === "acknowledged");
   }
 
+  // Close every call this test opened so none is left showing as live.
+  for (const [id, c] of [[`auth-${run}`, call(`auth-${run}`)], [c1b, otherCaller], [c2, call(c2)], [c3, call(c3)]]) {
+    await post({ type: "end-of-call-report", endedReason: "test-complete", durationSeconds: 10, call: c ?? call(id) });
+  }
+
   // ================= Isolation =================
   check("unknown hospital is rejected", (await get(`/api/calls?hospitalId=OTHER-HOSPITAL`)).status === 404);
   check("call not visible under another hospital", (await get(`/api/calls/${c1}?hospitalId=OTHER-HOSPITAL`)).status === 404);

@@ -1,6 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
-import { getCallSession, listCallSessionsPage, listActiveCallSessions, listCallEvents, isFirestoreConfigured } from "../services/firestore.js";
+import { getCallSession, listCallSessionsPage, listActiveCallSessions, listCallEvents, isFirestoreConfigured, upsertCallSession } from "../services/firestore.js";
 import { listEscalations, updateEscalationStatus, getJourney, listAuditLogs, writeAuditLog } from "../services/domainStore.js";
 import { toPublicCallSession } from "../services/sanitize.js";
 import { isKnownHospital, DEMO_HOSPITAL_ID } from "../services/hospital.js";
@@ -60,7 +60,14 @@ callsRouter.get("/calls/active", async (req, res) => {
   const hospitalId = hospitalScope(req, res);
   if (!hospitalId) return;
   try {
-    const sessions = await listActiveCallSessions(hospitalId);
+    // A call with no webhook activity for STALE_MS is not shown as live:
+    // its end event was missed (e.g. ended mid-deploy). It remains in history.
+    const STALE_MS = 2 * 60 * 60 * 1000;
+    const now = Date.now();
+    const sessions = (await listActiveCallSessions(hospitalId)).filter((s) => {
+      const updated = s.updatedAt as { toMillis?: () => number } | undefined;
+      return !updated?.toMillis || now - updated.toMillis() < STALE_MS;
+    });
     res.json({ sessions: sessions.map(toPublicCallSession), count: sessions.length });
   } catch (err) {
     console.error("[api] /calls/active failed:", err instanceof Error ? err.message : err);
@@ -144,6 +151,7 @@ callsRouter.post("/escalations/:escalationId", async (req, res) => {
     res.status(404).json({ error: "not_found" });
     return;
   }
+  if (updated.callId) await upsertCallSession(updated.callId, { escalationStatus: status });
   await writeAuditLog({ hospitalId, actor: parsed.data.staffId ?? "command-staff", action: `escalation-${status}`, entityType: "escalation", entityId: req.params.escalationId, metadata: {} });
   broadcast("clinova:escalation:updated", updated.callId ?? "none", hospitalId, { escalationId: req.params.escalationId, status, assignedStaffId: updated.assignedStaffId });
   res.json({ escalation: updated });
