@@ -44,7 +44,7 @@ export class GcsObjectStore implements ObjectStore {
     await this.file(path).delete({ ignoreNotFound: true });
   }
   async ping() {
-    const [exists] = await this.storage.bucket(this.bucketName).exists();
-    if (!exists) throw new Error(`bucket ${this.bucketName} not found or not accessible`);
+    // Object-level read, so it works with roles/storage.objectAdmin (which has no bucket-metadata permission).
+    await this.storage.bucket(this.bucketName).getFiles({ maxResults: 1, prefix: "hospitals/" });
   }
 }
