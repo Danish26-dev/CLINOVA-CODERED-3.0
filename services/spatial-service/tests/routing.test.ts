@@ -238,6 +238,9 @@ describe("route API: resolution and graceful failures", () => {
     assert.equal(r.data.status, "AVAILABLE");
     const ph = await route({ sourceNodeId: "ENT2", destinationName: "Pharmacy" });
     assert.equal(ph.data.buildingId, b2.buildingId);
+    const unknown = await route({ sourceNodeId: "ENT", destinationName: "Dermatology" });
+    assert.equal(unknown.data.status, "NOT_FOUND", "an unknown name is NOT_FOUND even when the building is not given");
+    assert.match(unknown.data.reason, /Dermatology/);
     const none = await route({ sourceNodeId: "ENT", destinationNodeId: "PH" });
     assert.equal(none.data.status, "BUILDING_REQUIRED", "start and destination are in different buildings");
   });

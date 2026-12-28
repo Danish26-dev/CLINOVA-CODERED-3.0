@@ -60,6 +60,11 @@ export class NavigationService {
         (!req.sourceName || matchDestinations(v, req.sourceName).length > 0);
       const fits = published.filter((p) => holds(p.version));
       if (published.length === 0) return { status: "NOT_PUBLISHED" as RouteStatus, reason: "No published map exists for this hospital.", hospitalId: req.hospitalId };
+      const unmatchedName = [req.destinationName, req.sourceName].find((n) => n && !published.some((p) => matchDestinations(p.version, n).length > 0));
+      if (fits.length === 0 && unmatchedName) {
+        const nm = unmatchedName;
+        return { status: "NOT_FOUND" as RouteStatus, reason: `No destination matches "${nm}" in any published building. Check the spelling or ask the patient which department they mean.`, hospitalId: req.hospitalId };
+      }
       if (fits.length === 1) buildingId = fits[0].buildingId;
       else return { status: "BUILDING_REQUIRED" as RouteStatus, reason: fits.length === 0 ? "None of the published buildings contains that start and destination." : "More than one building matches. Send buildingId.", hospitalId: req.hospitalId, buildings: (fits.length ? fits : published).map((p) => p.buildingId) };
     }

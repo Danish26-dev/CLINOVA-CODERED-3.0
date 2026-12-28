@@ -126,8 +126,10 @@ try {
   await waitText(desk, "Submitted for review");
   await clickText(desk, "Approve", "button", true);
   await waitText(desk, "Approved.");
-  desk.on("dialog", (d) => d.accept());
   await clickText(desk, "Publish", "button", true);
+  await waitText(desk, "Publish this map?");
+  check("publishing asks for confirmation in an accessible dialog", await desk.evaluate(() => !!document.querySelector("[role=dialog][aria-modal=true]")));
+  await clickText(desk, "Publish", "[role=dialog] button", true);
   await waitText(desk, "Published.");
   check("approves and publishes the map", true);
   await desk.screenshot({ path: SHOTS + "5-desktop-published.png" });
@@ -150,6 +152,30 @@ try {
   const sim = await desk.evaluate(() => document.body.innerText);
   check("route simulation returns a route from the published map", /AVAILABLE/.test(sim) && /arrived at Test OPD/.test(sim));
   await desk.screenshot({ path: SHOTS + "6-desktop-route.png" });
+
+  // ---------------- Studio on a phone-sized screen ----------------
+  const small = await browser.newPage(); await small.bringToFront();
+  await small.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await small.evaluateOnNewDocument(() => localStorage.setItem("clinova:session", JSON.stringify({ role: "hospital", email: "admin@test", demoMode: true, activeHospitalId: "SPATIAL-DEMO-HOSPITAL", activePatientId: null })));
+  await small.goto("http://localhost:5173/hospital/command/spatial-studio", { waitUntil: "networkidle0" });
+  await small.type('input[type="password"]', "dev-admin-key");
+  await clickText(small, "Connect", "button", true);
+  await waitText(small, "Connected to the spatial service");
+  await sleep(800);
+  await small.screenshot({ path: SHOTS + "7-studio-phone.png" });
+  const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check("Studio has no horizontal overflow at 390 px", overflow <= 1, `overflow=${overflow}px`);
+  check("hospital selector appears for a multi-hospital key", await small.evaluate(() => !!document.querySelector("select") && document.body.innerText.includes("Your key covers")));
+  await small.close();
+
+  // ---------------- AR device check page ----------------
+  const dg = await browser.newPage(); await dg.bringToFront();
+  await dg.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await dg.goto("http://localhost:5173/spatial-map/diagnostics", { waitUntil: "networkidle0" });
+  await waitText(dg, "AR device check");
+  const dtext = await dg.evaluate(() => document.body.innerText);
+  check("AR device check page loads and reports immersive AR is unavailable in desktop Chrome", /does not offer immersive AR/.test(dtext));
+  await dg.close();
 
   // ---------------- negative: bad and revoked links ----------------
   const bad = await browser.newPage(); await bad.bringToFront();

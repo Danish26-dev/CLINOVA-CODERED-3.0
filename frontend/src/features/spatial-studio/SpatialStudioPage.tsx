@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Copy, Link2, RefreshCw, Trash2, Upload } from "lucide-react";
 import {
   SpatialApiError, getSpatialKey, setSpatialKey, spatialApi, spatialBaseUrl,
-  type Building, type Floor, type GAnchor, type Graph, type NodeType, type RouteResult, type SessionSummary, type ValidationReport, type VersionMeta,
+  type Building, type Floor, type GAnchor, type Graph, type NodeType, type RouteResult, type SessionSummary, type ValidationIssue, type ValidationReport, type VersionMeta,
 } from "../../services/spatialApi";
 import { Card, FormField, PrimaryButton, SecondaryButton, SelectInput, TextInput } from "../../components/ui/Form";
 import { FloorCanvas, type CanvasPlan } from "./FloorCanvas";
+import { useConfirm } from "./ConfirmDialog";
 import { QrImage } from "./QrTools";
 import type { PDest, PEdge, PNode } from "./pencilModel";
 
@@ -26,6 +27,9 @@ export function SpatialStudioPage() {
   const [graph, setGraph] = useState<Graph | null>(null);
   const [tab, setTab] = useState<Tab>("map");
   const [busy, setBusy] = useState(false);
+  const [me, setMe] = useState<{ role: string | null; hospitalIds: string[] | "*" } | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
+  const [switchTick, setSwitchTick] = useState(0);
 
   const say = (kind: "ok" | "err", text: string) => setMsg({ kind, text });
   const run = async <T,>(fn: () => Promise<T>, ok?: string): Promise<T | undefined> => {
@@ -40,6 +44,8 @@ export function SpatialStudioPage() {
   };
 
   const loadBuildings = useCallback(async () => {
+    const who = await spatialApi.me();
+    setMe({ role: who.role, hospitalIds: who.hospitalIds });
     const r = await spatialApi.buildings(hospitalId);
     setBuildings(r.buildings);
     setConnected(true);
@@ -57,6 +63,7 @@ export function SpatialStudioPage() {
   const reloadGraph = useCallback(async () => { if (graph) setGraph(await spatialApi.graph(graph.map.id)); }, [graph]);
 
   useEffect(() => { if (key) void run(loadBuildings); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (switchTick > 0) { setGraph(null); setFloors([]); void run(loadBuildings); } }, [switchTick]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (connected) void run(loadFloors); }, [buildingId, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const connect = () => {
@@ -66,6 +73,17 @@ export function SpatialStudioPage() {
   };
 
   const floor = floors.find((f) => f.id === floorId);
+
+  /** Jump from a validation message to the thing it is about. */
+  const goTo = (issue: ValidationIssue) => {
+    if (!graph) return;
+    const nodeId = issue.nodeId ?? graph.destinations.find((d) => d.id === issue.destinationId)?.nodeId ?? graph.edges.find((e) => e.id === issue.edgeId)?.fromNodeId;
+    const n = graph.nodes.find((x) => x.id === nodeId);
+    if (!n) return;
+    setFloorId(n.floorId);
+    setFocus(issue.edgeId ?? n.id);
+    setTab("map");
+  };
 
   return (
     <div className="space-y-5">
@@ -78,11 +96,20 @@ export function SpatialStudioPage() {
 
       <Card>
         <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
-          <FormField label="Hospital ID"><TextInput value={hospitalId} onChange={(e) => setHospitalId(e.target.value)} /></FormField>
+          {me && Array.isArray(me.hospitalIds) && me.hospitalIds.length > 1 ? (
+            <FormField label="Hospital" hint={`Signed in as ${me.role ?? "mapper"}. Your key covers ${me.hospitalIds.length} hospitals.`}>
+              <SelectInput value={hospitalId} onChange={(e) => { setHospitalId(e.target.value); localStorage.setItem("clinova-spatial-hospital", e.target.value); setSwitchTick((t) => t + 1); }}>
+                {me.hospitalIds.map((h) => <option key={h} value={h}>{h}</option>)}
+              </SelectInput>
+            </FormField>
+          ) : (
+            <FormField label="Hospital ID" hint={me ? `Signed in as ${me.role ?? "mapper"}.` : undefined}><TextInput value={hospitalId} onChange={(e) => setHospitalId(e.target.value)} /></FormField>
+          )}
           <FormField label="Spatial service key" hint="Held for this browser tab only. Issued by your CLINOVA administrator."><TextInput type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="spatial API key" /></FormField>
           <PrimaryButton onClick={connect} disabled={!key.trim() || !hospitalId.trim()}>{connected ? "Reconnect" : "Connect"}</PrimaryButton>
         </div>
-        {msg && <p role="status" className={`mt-3 text-sm ${msg.kind === "ok" ? "text-cobalt-blue" : "text-bright-red"}`}>{msg.text}</p>}
+        {msg && <p role={msg.kind === "err" ? "alert" : "status"} className={`mt-3 text-sm ${msg.kind === "ok" ? "text-cobalt-blue" : "text-bright-red"}`}>{msg.text}</p>}
+        {me && (me.role === "viewer" || me.role === "service") && <p className="mt-2 rounded-xl bg-soft-white p-2.5 text-xs text-secondary-text">This key is read-only{me.role === "service" ? " (routing key)" : ""}. Editing, publishing and mapping links will be refused by the service.</p>}
       </Card>
 
       {connected && (
@@ -117,6 +144,8 @@ export function SpatialStudioPage() {
             )}
           </Card>
 
+          {buildingId && !graph && <p role="status" className="rounded-2xl bg-pure-white p-6 text-sm text-secondary-text">Loading the map…</p>}
+          {buildings.length === 0 && hospitalId !== "SPATIAL-DEMO-HOSPITAL" && <p className="rounded-2xl bg-pure-white p-6 text-sm text-secondary-text">This hospital has no buildings yet. Add a building above, then its floors, to begin mapping.</p>}
           {graph && floor && (
             <>
               <div className="flex flex-wrap items-center gap-2" role="tablist">
@@ -127,9 +156,9 @@ export function SpatialStudioPage() {
                 {graph.map.isDemo && <span className="rounded-full bg-bright-red/10 px-3 py-1 text-xs font-bold text-bright-red">DEMO DATA</span>}
                 <span className="rounded-full bg-pure-white px-3 py-1 text-xs font-semibold">Map: {graph.map.status}{graph.map.publishedVersion ? ` · published v${graph.map.publishedVersion}` : " · not published"}</span>
               </div>
-              {tab === "map" && <MapTab hospitalId={hospitalId} buildingId={buildingId} floor={floor} floors={floors} graph={graph} run={run} reload={reloadGraph} reloadFloors={loadFloors} />}
+              {tab === "map" && <MapTab hospitalId={hospitalId} buildingId={buildingId} floor={floor} floors={floors} graph={graph} run={run} reload={reloadGraph} reloadFloors={loadFloors} focusId={focus} />}
               {tab === "sessions" && <SessionsTab hospitalId={hospitalId} buildingId={buildingId} floors={floors} floorId={floorId} run={run} />}
-              {tab === "review" && <ReviewTab graph={graph} run={run} reload={reloadGraph} />}
+              {tab === "review" && <ReviewTab graph={graph} run={run} reload={reloadGraph} onFocus={goTo} />}
               {tab === "simulate" && <SimulateTab hospitalId={hospitalId} buildingId={buildingId} graph={graph} floors={floors} setFloorId={setFloorId} run={run} />}
               {tab === "anchors" && <AnchorsTab hospitalId={hospitalId} buildingId={buildingId} floors={floors} run={run} />}
             </>
@@ -170,7 +199,8 @@ function NewFloor({ floors, onCreate }: { floors: Floor[]; onCreate: (b: { level
 }
 
 // ---------------------------------------------------------------- map tab
-function MapTab({ hospitalId, buildingId, floor, floors, graph, run, reload, reloadFloors }: { hospitalId: string; buildingId: string; floor: Floor; floors: Floor[]; graph: Graph; run: Run; reload: () => Promise<void>; reloadFloors: () => Promise<void> }) {
+function MapTab({ hospitalId, buildingId, floor, floors, graph, run, reload, reloadFloors, focusId }: { hospitalId: string; buildingId: string; floor: Floor; floors: Floor[]; graph: Graph; run: Run; reload: () => Promise<void>; reloadFloors: () => Promise<void>; focusId: string | null }) {
+  const [ask, dialog] = useConfirm();
   const [tool, setTool] = useState<"select" | "point" | "move">("select");
   const [newType, setNewType] = useState<NodeType>("WAYPOINT");
   const [connectNew, setConnectNew] = useState(true);
@@ -181,6 +211,7 @@ function MapTab({ hospitalId, buildingId, floor, floors, graph, run, reload, rel
   const [destName, setDestName] = useState("");
   const [destAgents, setDestAgents] = useState<string[]>([]);
   const [scale, setScale] = useState({ widthM: "", orientation: "0" });
+  useEffect(() => { if (focusId) setSelected(focusId); }, [focusId]);
 
   useEffect(() => {
     let live = true;
@@ -196,6 +227,7 @@ function MapTab({ hospitalId, buildingId, floor, floors, graph, run, reload, rel
   const dests: PDest[] = graph.destinations.filter((d) => ids.has(d.nodeId)).map((d) => ({ id: d.id, nodeId: d.nodeId, name: d.name, airgents: d.airgents }));
   const plan: CanvasPlan | null = planUrl && floor.plan?.metersPerPixel ? { url: planUrl, widthM: floor.plan.widthPx * floor.plan.metersPerPixel, heightM: floor.plan.heightPx * floor.plan.metersPerPixel } : null;
   const node = graph.nodes.find((n) => n.id === selected);
+  const edgeSel = graph.edges.find((e) => e.id === selected);
   const dest = graph.destinations.find((d) => d.nodeId === selected);
   const mapId = graph.map.id;
   const nodeLabel = (id: string) => { const n = graph.nodes.find((x) => x.id === id); return n ? `${n.label || n.type} (${floors.find((f) => f.id === n.floorId)?.name})` : id; };
@@ -241,7 +273,8 @@ function MapTab({ hospitalId, buildingId, floor, floors, graph, run, reload, rel
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
-      <div className="space-y-3">
+      {dialog}
+      <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {(["select", "point", "move"] as const).map((t) => <button key={t} aria-pressed={tool === t} onClick={() => { setTool(t); setLinkFrom(null); }} className={`rounded-full px-4 py-2 font-semibold ${tool === t ? "bg-midnight-navy text-pure-white" : "bg-pure-white"}`}>{{ select: "Select", point: "Add point", move: "Move selected" }[t]}</button>)}
           {tool === "point" && (<>
@@ -268,6 +301,19 @@ function MapTab({ hospitalId, buildingId, floor, floors, graph, run, reload, rel
           )}
         </Card>
 
+        {edgeSel && (
+          <Card className="!p-4 space-y-2">
+            <p className="text-sm font-semibold">Selected segment</p>
+            <p className="text-xs">{nodeLabel(edgeSel.fromNodeId)} → {nodeLabel(edgeSel.toNodeId)}</p>
+            <p className="text-xs text-secondary-text">{edgeSel.traversal.toLowerCase()} · {edgeSel.distanceM !== null ? `${edgeSel.distanceM} m` : "length not measured"}</p>
+            <div className="flex flex-wrap gap-3 text-xs">
+              <label className="flex items-center gap-1"><input type="checkbox" checked={edgeSel.accessible} disabled={edgeSel.traversal === "STAIRS"} onChange={(e) => void patch({ edges: [{ ...edgeSel, accessible: e.target.checked }] })} /> wheelchair accessible</label>
+              <label className="flex items-center gap-1"><input type="checkbox" checked={edgeSel.restricted} onChange={(e) => void patch({ edges: [{ ...edgeSel, restricted: e.target.checked }] })} /> restricted</label>
+              <label className="flex items-center gap-1"><input type="checkbox" checked={edgeSel.bidirectional} onChange={(e) => void patch({ edges: [{ ...edgeSel, bidirectional: e.target.checked }] })} /> two-way</label>
+            </div>
+            <button className="inline-flex items-center gap-1 text-xs text-bright-red" onClick={() => { void patch({ deletedEdgeIds: [edgeSel.id] }, "Segment removed."); setSelected(null); }}><Trash2 size={13} /> Delete segment</button>
+          </Card>
+        )}
         <Card className="!p-4 space-y-2">
           <p className="text-sm font-semibold">Selected point</p>
           {!node ? <p className="text-xs text-secondary-text">Select a point on the map.</p> : (
@@ -294,7 +340,7 @@ function MapTab({ hospitalId, buildingId, floor, floors, graph, run, reload, rel
                   <SecondaryButton onClick={() => { if (destName.trim()) { void patch({ destinations: [{ id: `dst${Date.now().toString(36)}`, nodeId: node.id, name: destName.trim(), aliases: [], airgents: destAgents }] }, "Destination added."); setDestName(""); setDestAgents([]); } }}>Make destination</SecondaryButton>
                 </div>
               )}
-              <button className="inline-flex items-center gap-1 text-xs text-bright-red" onClick={() => { if (confirm("Delete this point and its connections?")) { void patch({ deletedNodeIds: [node.id] }); setSelected(null); } }}><Trash2 size={13} /> Delete point</button>
+              <button className="inline-flex items-center gap-1 text-xs text-bright-red" onClick={async () => { if (await ask({ title: "Delete this point?", body: "Its connections and any destination on it are deleted too. This changes the draft map. A published version is not affected until you publish again.", confirmLabel: "Delete point", danger: true })) { void patch({ deletedNodeIds: [node.id] }); setSelected(null); } }}><Trash2 size={13} /> Delete point</button>
             </>
           )}
         </Card>
@@ -362,7 +408,8 @@ function SessionsTab({ hospitalId, buildingId, floors, floorId, run }: { hospita
 }
 
 // ---------------------------------------------------------------- review tab
-function ReviewTab({ graph, run, reload }: { graph: Graph; run: Run; reload: () => Promise<void> }) {
+function ReviewTab({ graph, run, reload, onFocus }: { graph: Graph; run: Run; reload: () => Promise<void>; onFocus: (i: ValidationIssue) => void }) {
+  const [ask, dialog] = useConfirm();
   const m = graph.map;
   const [report, setReport] = useState<ValidationReport | null>(m.lastValidation ?? null);
   const [versions, setVersions] = useState<VersionMeta[]>([]);
@@ -374,6 +421,7 @@ function ReviewTab({ graph, run, reload }: { graph: Graph; run: Run; reload: () 
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      {dialog}
       <Card className="space-y-3">
         <p className="text-sm font-semibold">Status: {m.status}{m.publishedVersion ? ` · live version ${m.publishedVersion}` : ""}</p>
         {m.rejectionReason && <p className="rounded-xl bg-bright-red/10 p-2 text-xs text-bright-red">Rejected: {m.rejectionReason}</p>}
@@ -387,9 +435,17 @@ function ReviewTab({ graph, run, reload }: { graph: Graph; run: Run; reload: () 
         <div className="space-y-2 border-t border-cool-grey pt-3">
           <TextInput placeholder="Release note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
           <PrimaryButton disabled={m.status !== "APPROVED"} onClick={() => {
-            const replacing = m.publishedVersion !== null;
-            if (replacing && !confirm(`Version ${m.publishedVersion} is live and NAVIX is using it. Replace it?`)) return;
-            void step(() => spatialApi.publish(m.id, replacing, note.trim() || undefined), "Published. NAVIX will use this version.");
+            void (async () => {
+              const replacing = m.publishedVersion !== null;
+              const ok = await ask({
+                title: replacing ? `Replace live version ${m.publishedVersion}?` : "Publish this map?",
+                body: replacing
+                  ? <>Version {m.publishedVersion} is live and NAVIX is using it for patient routes. Publishing creates version {m.publishedVersion! + 1} and the old one stays in history, so you can roll back.</>
+                  : <>NAVIX will start using this map for patient routes. It has {graph.destinations.length} destinations and passed validation. Emergency exits shown must be verified on site.</>,
+                confirmLabel: replacing ? "Replace live version" : "Publish",
+              });
+              if (ok) void step(() => spatialApi.publish(m.id, replacing, note.trim() || undefined), "Published. NAVIX will use this version.");
+            })();
           }}>Publish</PrimaryButton>
           <p className="text-xs text-secondary-text">Only an approved map can be published. Publishing never overwrites a live version without confirmation. Emergency exits must be marked verified first.</p>
         </div>
@@ -398,7 +454,12 @@ function ReviewTab({ graph, run, reload }: { graph: Graph; run: Run; reload: () 
         <Card>
           <p className="mb-2 text-sm font-semibold">Validation {report && (report.valid ? "· passed" : `· ${report.errors} error(s)`)}</p>
           {!report ? <p className="text-xs text-secondary-text">Not run yet.</p> : report.issues.length === 0 ? <p className="flex items-center gap-1 text-xs text-cobalt-blue"><Check size={14} /> No problems found.</p> : (
-            <ul className="space-y-1.5 text-xs">{report.issues.map((i, n) => <li key={n} className={i.severity === "ERROR" ? "text-bright-red" : "text-secondary-text"}><strong>{i.severity}</strong> {i.message}</li>)}</ul>
+            <ul className="space-y-1.5 text-xs">{report.issues.map((i, n) => (
+              <li key={n} className={i.severity === "ERROR" ? "text-bright-red" : "text-secondary-text"}>
+                <strong>{i.severity}</strong> {i.message}
+                {(i.nodeId || i.edgeId || i.destinationId) && <button type="button" onClick={() => onFocus(i)} className="ml-2 underline">Show on map</button>}
+              </li>
+            ))}</ul>
           )}
         </Card>
         <Card>
@@ -406,7 +467,7 @@ function ReviewTab({ graph, run, reload }: { graph: Graph; run: Run; reload: () 
           {versions.length === 0 ? <p className="text-xs text-secondary-text">Nothing published yet.</p> : (
             <ul className="space-y-1.5 text-xs">{versions.map((v) => (
               <li key={v.id} className="flex items-center justify-between gap-2"><span>v{v.version} · {v.status.toLowerCase()} · {new Date(v.publishedAt).toLocaleString()}{v.note ? ` · ${v.note}` : ""}</span>
-                {v.status !== "PUBLISHED" && <button className="text-cobalt-blue" onClick={() => confirm(`Roll back to version ${v.version}? It will be republished as a new version.`) && void step(() => spatialApi.rollback(m.id, v.version), `Rolled back to v${v.version}.`)}>Roll back</button>}</li>
+                {v.status !== "PUBLISHED" && <button className="text-cobalt-blue" onClick={async () => { if (await ask({ title: `Roll back to version ${v.version}?`, body: "It is republished as a new version and becomes live for NAVIX immediately. The version it replaces stays in history.", confirmLabel: "Roll back", danger: true })) void step(() => spatialApi.rollback(m.id, v.version), `Rolled back to v${v.version}.`); }}>Roll back</button>}</li>
             ))}</ul>
           )}
         </Card>

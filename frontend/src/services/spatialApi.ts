@@ -88,6 +88,7 @@ export interface RouteResult {
 // ---------- operator calls ----------
 const k = keyCred;
 export const spatialApi = {
+  me: () => request<{ kind: "key" | "session"; name: string; role: "admin" | "editor" | "viewer" | "service" | null; hospitalIds: string[] | "*" }>("GET", "/me", k()),
   health: () => fetch(`${BASE}/health`).then((r) => r.json() as Promise<{ status: string; version: string }>),
   buildings: (h: string) => request<{ buildings: Building[] }>("GET", `/hospitals/${h}/buildings`, k()),
   createBuilding: (h: string, name: string) => request<{ building: Building }>("POST", `/hospitals/${h}/buildings`, k(), { name }),
