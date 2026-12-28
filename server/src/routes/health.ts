@@ -1,32 +1,72 @@
-import { Router, type Request, type Response } from "express";
-import { isFirestoreConfigured } from "../services/firestore.js";
+import { Router, type Request, type Response, type NextFunction } from "express";
+import { z } from "zod";
+import { Firestore } from "@google-cloud/firestore";
+import { isVertexAiAvailable, answerFromHospitalKnowledge } from "../services/vertexAi.js";
+import { DEMO_HOSPITAL_ID } from "../services/hospital.js";
 
 export const healthRouter = Router();
 
-// Liveness: process is up and serving requests. Must never depend on
-// external services, so Cloud Run doesn't kill a healthy container just
-// because Firestore is briefly unreachable.
+let probeDb: Firestore | null = null;
+
+// Liveness: never depends on external services.
 healthRouter.get("/health", (_req: Request, res: Response) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
-// Readiness: process is up AND its real dependencies are reachable.
-healthRouter.get("/ready", (_req: Request, res: Response) => {
-  const firestoreOk = isFirestoreConfigured();
-  const ready = firestoreOk;
+// Readiness: performs a real Firestore read (not just client construction)
+// and reports whether Vertex AI is configured. Vertex AI is not called here
+// (it would cost a model request per probe) — see /api/diagnostics/vertex.
+healthRouter.get("/ready", async (_req: Request, res: Response) => {
+  let firestore: "connected" | "unavailable" = "unavailable";
+  try {
+    probeDb ??= new Firestore();
+    await probeDb.collection("hospitals").doc(DEMO_HOSPITAL_ID).get();
+    firestore = "connected";
+  } catch (err) {
+    console.error("[ready] firestore probe failed:", err instanceof Error ? err.message : err);
+  }
+  const vertexAi = isVertexAiAvailable() ? "configured" : "not_configured";
+  const ready = firestore === "connected";
   res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",
-    firestore: firestoreOk ? "connected" : "unavailable",
+    firestore,
+    vertexAi,
+    vertexAiModel: process.env.VERTEX_AI_MODEL || "gemini-3.8-flash",
+    vapiWebhookAuth: process.env.VAPI_WEBHOOK_BEARER_TOKEN ? "configured" : "missing",
     timestamp: new Date().toISOString(),
   });
 });
 
-// Public, non-secret config the frontend may need at runtime. Must never
-// return API keys, webhook tokens, or any GCP/service-account credentials.
 healthRouter.get("/config/public", (_req: Request, res: Response) => {
-  res.json({
-    appName: "CLINOVA",
-    mode: "production",
-    hospitalId: process.env.DEMO_HOSPITAL_ID || "CLN-HOSP-0001",
-  });
+  res.json({ appName: "CLINOVA", mode: "production", hospitalId: DEMO_HOSPITAL_ID });
+});
+
+function requireStaffToken(req: Request, res: Response, next: NextFunction): void {
+  const expected = process.env.DASHBOARD_ACCESS_TOKEN || process.env.VAPI_WEBHOOK_BEARER_TOKEN;
+  const provided = req.header("x-clinova-staff-token") || (req.header("authorization") || "").replace(/^Bearer /, "");
+  if (!expected || provided !== expected) {
+    res.status(401).json({ error: "unauthorized" });
+    return;
+  }
+  next();
+}
+
+const KnowledgeQuestion = z.object({ question: z.string().min(2).max(300) });
+
+// Real Vertex AI grounding request against approved Firestore knowledge.
+// Token-gated so it can't be used to run up model costs.
+healthRouter.post("/diagnostics/vertex", requireStaffToken, async (req: Request, res: Response) => {
+  const parsed = KnowledgeQuestion.safeParse(req.body ?? {});
+  const question = parsed.success ? parsed.data.question : "What are the hospital's operating hours?";
+  if (!isVertexAiAvailable()) {
+    res.status(503).json({ ok: false, error: "vertex_ai_not_configured" });
+    return;
+  }
+  try {
+    const started = Date.now();
+    const answer = await answerFromHospitalKnowledge(DEMO_HOSPITAL_ID, question);
+    res.json({ ok: true, question, ...answer, latencyMs: Date.now() - started });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: err instanceof Error ? err.message : "unknown_error" });
+  }
 });

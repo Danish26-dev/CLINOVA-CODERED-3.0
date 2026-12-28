@@ -10,6 +10,9 @@ import { healthRouter } from "./routes/health.js";
 import { callsRouter } from "./routes/calls.js";
 import { vapiWebhookRouter, registerVapiWebhookRoute } from "./routes/vapiWebhook.js";
 import { attachRealtimeServer } from "./services/realtime.js";
+import { rateLimit } from "./middleware/rateLimit.js";
+import { ensureHospitalSeed, ensureKnowledgeSeed } from "./services/domainStore.js";
+import { DEMO_HOSPITAL_ID } from "./services/hospital.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,11 +20,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // local `npm run dev` outside any container.
 const PORT = Number(process.env.PORT) || 8080;
 
+// Production is same-origin (one Cloud Run service serves frontend + API),
+// so CORS only needs to allow explicitly configured dev origins.
+const ALLOWED_ORIGINS = (process.env.FRONTEND_ORIGIN || process.env.SOCKET_CORS_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 const app = express();
-app.use(cors());
+app.set("trust proxy", 1); // Cloud Run sits behind Google's front end; needed for correct req.ip in rate limiting
+app.disable("x-powered-by");
+app.use(cors({ origin: ALLOWED_ORIGINS }));
 app.use(express.json({ limit: "1mb" }));
 
 // ---- API routes ----
+app.use("/api/vapi", rateLimit({ windowMs: 60_000, max: 600 })); // Vapi sends many events per call
+const generalLimiter = rateLimit({ windowMs: 60_000, max: 240 });
+app.use("/api", (req, res, next) => (req.path.startsWith("/vapi/") ? next() : generalLimiter(req, res, next)));
 app.use("/api", healthRouter);
 app.use("/api", callsRouter);
 registerVapiWebhookRoute();
@@ -49,13 +64,29 @@ if (fs.existsSync(FRONTEND_DIST)) {
 const httpServer = createServer(app);
 
 const io = new SocketIOServer(httpServer, {
-  cors: { origin: "*" }, // same-origin in production (single Cloud Run service); permissive for local dev across ports
+  cors: { origin: ALLOWED_ORIGINS }, // same-origin in production needs no CORS; this only allows configured dev origins
   transports: ["websocket", "polling"],
 });
 attachRealtimeServer(io);
 
 io.on("connection", (socket) => {
   console.log(`[socket.io] client connected: ${socket.id}`);
+
+  // Hospital-room isolation: a dashboard client must explicitly join the
+  // hospital it's viewing before it receives any clinova:* events for that
+  // hospital. Falls back to the single demo hospital if the client doesn't
+  // send one (keeps the existing frontend working without a client change,
+  // though the frontend has been updated to send this explicitly).
+  socket.on("hospital:subscribe", (hospitalId: unknown) => {
+    const id = typeof hospitalId === "string" && hospitalId.trim() ? hospitalId.trim() : process.env.DEMO_HOSPITAL_ID || "CLN-HOSP-0001";
+    socket.join(`hospital:${id}`);
+    console.log(`[socket.io] ${socket.id} subscribed to hospital:${id}`);
+  });
+  // Default subscription so existing/updated frontend code that connects
+  // without explicitly calling hospital:subscribe still receives events for
+  // the single-hospital demo deployment.
+  socket.join(`hospital:${process.env.DEMO_HOSPITAL_ID || "CLN-HOSP-0001"}`);
+
   socket.on("disconnect", (reason) => {
     console.log(`[socket.io] client disconnected: ${socket.id} (${reason})`);
   });
@@ -63,6 +94,11 @@ io.on("connection", (socket) => {
 
 httpServer.listen(PORT, "0.0.0.0", () => {
   console.log(`[startup] CLINOVA server listening on 0.0.0.0:${PORT}`);
+  // Idempotent: only creates the demo hospital/knowledge docs if absent,
+  // never overwrites edited operational data.
+  Promise.all([ensureHospitalSeed(DEMO_HOSPITAL_ID), ensureKnowledgeSeed(DEMO_HOSPITAL_ID)])
+    .then(() => console.log(`[startup] hospital ${DEMO_HOSPITAL_ID} configuration verified in Firestore.`))
+    .catch((err) => console.error("[startup] hospital seed failed (Firestore unavailable?):", err instanceof Error ? err.message : err));
 });
 
 // ---- Graceful shutdown ----
