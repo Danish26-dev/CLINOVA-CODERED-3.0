@@ -148,9 +148,22 @@ async function handleMessage(callId: string, hospitalId: string, message: VapiMe
       broadcast("clinova:conversation:updated", callId, hospitalId, { messageCount: Array.isArray(message.conversation) ? message.conversation.length : 0 });
       return;
     case "hang":
-      return handleProviderFailure(callId, hospitalId, message, "hang");
+      // A delay notification, not a failure — the call is still live.
+      broadcast("clinova:call:updated", callId, hospitalId, { notice: "assistant-delayed" });
+      return;
+    case "provider.failed":
+      // Vapi may have installed a fallback provider and the call continues;
+      // the real outcome arrives via status-update / end-of-call-report.
+      console.warn(`[vapi-webhook] provider.failed on call ${callId}: component=${message.component ?? "?"} fallback=${message.fallback ? "installed" : "none"}`);
+      broadcast("clinova:call:updated", callId, hospitalId, { notice: message.fallback ? "provider-fallback" : "provider-failed" });
+      return;
+    case "language-change-detected":
+      if (message.language) {
+        await upsertCallSession(callId, { hospitalId, language: message.language });
+        broadcast("clinova:call:updated", callId, hospitalId, { language: message.language });
+      }
+      return;
     default:
-      if (message.type === "provider.failed") return handleProviderFailure(callId, hospitalId, message, "provider.failed");
       console.log(`[vapi-webhook] no handler for "${message.type}" — acknowledged.`);
   }
 }
@@ -192,12 +205,27 @@ async function handleStatusUpdate(callId: string, hospitalId: string, message: V
     if (!existing?.startedAt) patch.startedAt = message.call?.startedAt ?? new Date().toISOString();
     if (!existing) patch.escalationStatus = "none";
   }
-  if (status === "completed" && message.call?.endedReason) patch.endedReason = message.call.endedReason;
+  if (status === "completed" && message.call?.endedReason) {
+    patch.endedReason = message.call.endedReason;
+    if (isFailureReason(message.call.endedReason)) patch.status = "failed";
+  }
 
   await upsertCallSession(callId, patch, { protectTerminalStatus: true });
 
-  const eventType = status === "ringing" ? "clinova:call:incoming" : status === "in-progress" ? "clinova:call:active" : status === "completed" ? "clinova:call:completed" : "clinova:call:updated";
-  broadcast(eventType, callId, hospitalId, { status, callerNumberMasked: patch.callerNumberMasked, patientId: patch.patientId ?? null, startedAt: patch.startedAt });
+  // Broadcast the status Firestore actually holds: a late, out-of-order
+  // "ringing" for a finished call must not reappear on the dashboard as a
+  // new incoming call.
+  const stored = await getCallSession(callId);
+  const finalStatus = stored?.status ?? patch.status ?? status;
+  const eventType =
+    finalStatus === "ringing" ? "clinova:call:incoming" : finalStatus === "in-progress" ? "clinova:call:active" : finalStatus === "completed" ? "clinova:call:completed" : finalStatus === "failed" ? "clinova:call:failed" : "clinova:call:updated";
+  broadcast(eventType, callId, hospitalId, { status: finalStatus, callerNumberMasked: patch.callerNumberMasked, patientId: patch.patientId ?? null, startedAt: patch.startedAt, reason: patch.endedReason });
+}
+
+/** Vapi ended reasons that mean the call itself failed (provider/pipeline
+ *  errors, telephony failures) rather than ending normally. */
+function isFailureReason(reason: string | null | undefined): boolean {
+  return !!reason && /error|failed|fault|unavailable/i.test(reason);
 }
 
 async function handleTranscript(callId: string, hospitalId: string, message: VapiMessage): Promise<void> {
@@ -214,6 +242,13 @@ async function handleTranscript(callId: string, hospitalId: string, message: Vap
 
   const appended = await appendFinalTranscriptLine(callId, hospitalId, { speaker, text: message.transcript, timestamp });
   broadcast("clinova:transcript:updated", callId, hospitalId, { speaker, text: message.transcript, isFinal: true, timestamp });
+
+  // Persist the transcriber-reported language of the caller's speech.
+  const language = Array.isArray(message.detectedLanguages) && message.detectedLanguages.length ? message.detectedLanguages.join("+") : null;
+  if (speaker === "caller" && language) {
+    await upsertCallSession(callId, { hospitalId, language });
+    broadcast("clinova:call:updated", callId, hospitalId, { language });
+  }
 
   // CLINOVA Guard runs on every new final caller line, independent of any
   // tool call or model decision.
@@ -282,7 +317,7 @@ async function handleEndOfCallReport(callId: string, hospitalId: string, message
   const existing = await getCallSession(callId);
   const patch: Partial<CallSessionRecord> = {
     hospitalId,
-    status: "completed",
+    status: isFailureReason(message.endedReason) ? "failed" : "completed",
     endedAt: message.endedAt ?? new Date().toISOString(),
     durationSeconds: typeof message.durationSeconds === "number" ? message.durationSeconds : existing?.durationSeconds ?? null,
     summary: message.summary ?? existing?.summary ?? null,
@@ -309,8 +344,4 @@ async function handleEndOfCallReport(callId: string, hospitalId: string, message
   broadcast("clinova:call:completed", callId, hospitalId, { durationSeconds: patch.durationSeconds, summary: patch.summary, endedReason: patch.endedReason, summaryStatus: "pending" });
 }
 
-async function handleProviderFailure(callId: string, hospitalId: string, message: VapiMessage, reason: string): Promise<void> {
-  const patch: Partial<CallSessionRecord> = { hospitalId, status: "failed", endedAt: new Date().toISOString(), endedReason: message.endedReason ?? reason };
-  await upsertCallSession(callId, patch);
-  broadcast("clinova:call:failed", callId, hospitalId, { reason: patch.endedReason });
-}
+

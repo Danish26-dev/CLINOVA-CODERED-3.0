@@ -129,6 +129,8 @@ const CallIntelligenceSchema = z.object({
   unresolvedQuestions: z.array(z.string()),
   administrativeTasks: z.array(z.string()),
   escalationIndicators: z.array(z.string()),
+  /** Language(s) the caller spoke, as ISO 639-1 codes, e.g. "en", "hi", "kn", "hi+en". */
+  callerLanguage: z.string().max(20).nullable().default(null),
   summary: z.string(),
 });
 
@@ -163,7 +165,8 @@ export async function extractCallIntelligence(transcriptText: string): Promise<C
   "unresolvedQuestions": string[],
   "administrativeTasks": string[],
   "escalationIndicators": string[],
-  "summary": string (2-3 sentences, factual, no invented details)
+  "callerLanguage": string or null (ISO 639-1 code of the language the CALLER spoke, e.g. "en", "hi", "kn"; join with "+" if they mixed languages, e.g. "hi+en"),
+  "summary": string (2-3 sentences, factual, no invented details, in English)
 }
 
 Do not diagnose, do not recommend treatment, do not interpret medical results. Only extract what was actually said.
