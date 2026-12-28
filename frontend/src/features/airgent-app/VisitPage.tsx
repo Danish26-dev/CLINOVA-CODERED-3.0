@@ -164,9 +164,10 @@ export function VisitPage() {
   );
 
   const onFrame = useCallback(
-    (_rt: ArRuntime, t: number, cam: THREE.Vector3) => {
+    (rt: ArRuntime, t: number, cam: THREE.Vector3) => {
       for (const a of agentObjs.current) animateAgent(a, t, cam);
-      checkAgents({ x: cam.x, z: cam.z });
+      // Untracked frames report the origin, which would fake proximity.
+      if (rt.status.tracking) checkAgents({ x: cam.x, z: cam.z });
     },
     [checkAgents]
   );
@@ -227,7 +228,7 @@ export function VisitPage() {
     return (
       <div ref={overlayRef} className="fixed inset-0 z-50 flex flex-col justify-between p-4 text-pure-white" style={{ background: simulate ? "#0B1020" : "transparent" }}>
         <div className="flex items-start justify-between gap-2">
-          <div className="flex gap-1 rounded-2xl bg-black/55 p-2 backdrop-blur">
+          <div className="flex gap-1 rounded-2xl bg-black/60 p-2">
             {AGENTS.map((a) => <AgentAvatar key={a} agent={a} size={30} dim={!met.includes(a)} />)}
           </div>
           <button onClick={() => (rtRef.current ? rtRef.current.end() : setStep("checked-in"))} className="rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">Exit</button>

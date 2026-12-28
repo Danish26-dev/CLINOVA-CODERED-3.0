@@ -23,7 +23,18 @@ export interface ArRuntime {
   floorY: number;
   /** False when the phone's Chrome refused the HTML overlay: use screen taps instead. */
   hasOverlay: boolean;
+  /** Live diagnostics, shown in the camera view. */
+  status: ArStatus;
   end(): void;
+}
+
+export interface ArStatus {
+  frames: number;
+  /** True when ARCore knows where the phone is (camera image and pose available). */
+  tracking: boolean;
+  space: "local-floor" | "local";
+  overlay: boolean;
+  error: string | null;
 }
 
 /** Ask for the richest session first, then fall back: some phones refuse
@@ -74,14 +85,27 @@ export async function startAr(opts: {
   const hasFloor = enabled ? enabled.includes("local-floor") : true;
   const hasOverlay = enabled ? enabled.includes("dom-overlay") : !!(session as XRSession & { domOverlayState?: unknown }).domOverlayState;
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  // Some phones list local-floor as enabled but can't create it; check before three.js needs it.
+  let floorOk = hasFloor;
+  if (floorOk) floorOk = await session.requestReferenceSpace("local-floor").then(() => true, () => false);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false });
   renderer.setPixelRatio(window.devicePixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
+  // Fully transparent clear: the camera image is composited behind this layer.
+  renderer.setClearColor(0x000000, 0);
   renderer.xr.enabled = true;
-  renderer.xr.setReferenceSpaceType(hasFloor ? "local-floor" : "local");
-  renderer.domElement.style.display = "none";
+  renderer.xr.setReferenceSpaceType(floorOk ? "local-floor" : "local");
+  // Keep the canvas in the DOM and laid out (display:none can stop frames being presented).
+  Object.assign(renderer.domElement.style, { position: "fixed", inset: "0", width: "100%", height: "100%", zIndex: "0", pointerEvents: "none" });
   document.body.appendChild(renderer.domElement);
-  await renderer.xr.setSession(session);
+  try {
+    await renderer.xr.setSession(session);
+  } catch (e) {
+    void session.end().catch(() => undefined);
+    renderer.domElement.remove();
+    throw new Error(`AR started but the 3D layer failed (${e instanceof Error ? e.message : String(e)}).`);
+  }
 
   const scene = new THREE.Scene();
   scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
@@ -90,22 +114,33 @@ export async function startAr(opts: {
   scene.add(sun);
   const camera = new THREE.PerspectiveCamera();
   // Without local-floor the origin is at head height: assume a phone held at ~1.4 m.
-  const floorY = hasFloor ? 0 : -1.4;
+  const floorY = floorOk ? 0 : -1.4;
   const camPos = new THREE.Vector3();
+  const status: ArStatus = { frames: 0, tracking: false, space: floorOk ? "local-floor" : "local", overlay: hasOverlay, error: null };
 
   const rt: ArRuntime = {
     scene,
     floorY,
     hasOverlay,
+    status,
     devicePoint: () => {
       renderer.xr.getCamera().getWorldPosition(camPos);
       return [round(camPos.x), floorY, round(camPos.z)];
     },
     end: () => void session.end().catch(() => undefined),
   };
-  renderer.setAnimationLoop((t) => {
+  renderer.setAnimationLoop((t, frame) => {
+    status.frames++;
+    const space = renderer.xr.getReferenceSpace();
+    status.tracking = !!(frame && space && frame.getViewerPose(space));
     renderer.xr.getCamera().getWorldPosition(camPos);
-    opts.onFrame(rt, t, camPos);
+    // App code must never stop a frame from being drawn: a frame that isn't
+    // submitted shows as a black camera on Android.
+    try {
+      opts.onFrame(rt, t, camPos);
+    } catch (e) {
+      status.error = e instanceof Error ? e.message : String(e);
+    }
     renderer.render(scene, camera);
   });
   // With the overlay, its buttons are the controls; without it, a tap anywhere is.

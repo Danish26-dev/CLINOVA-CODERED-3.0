@@ -42,7 +42,10 @@ export function DeployPage() {
   const pathGroup = useRef<THREE.Group | null>(null);
   const dirty = useRef(false);
   const lastRebuild = useRef(0);
+  const lastInfo = useRef(0);
   const lengthRef = useRef(0);
+  const stopRequested = useRef(false);
+  const [arInfo, setArInfo] = useState<{ tracking: boolean; frames: number; space: string; error: string | null } | null>(null);
 
   useEffect(() => {
     setupPwa();
@@ -113,12 +116,12 @@ export function DeployPage() {
     navigator.vibrate?.(60);
   }, []);
 
-  const addPoint = (p: FloorPoint) => {
+  const addPoint = (p: FloorPoint, force = false) => {
     const pts = pointsRef.current;
     const last = pts[pts.length - 1];
     if (last) {
       const d = Math.hypot(p[0] - last[0], p[2] - last[2]);
-      if (d < MIN_STEP_M) return;
+      if (d < MIN_STEP_M && !force) return;
       lengthRef.current += d;
     }
     pts.push(p);
@@ -126,7 +129,8 @@ export function DeployPage() {
   };
 
   const onFrame = useCallback((rt: ArRuntime, t: number, cam: THREE.Vector3) => {
-    if (recRef.current === "recording") addPoint(rt.devicePoint());
+    // Only record while ARCore is tracking; an untracked pose is not a real position.
+    if (recRef.current === "recording" && rt.status.tracking) addPoint(rt.devicePoint());
     for (const a of agentObjs.current) animateAgent(a, t, cam);
     if (dirty.current && t - lastRebuild.current > 300) {
       lastRebuild.current = t;
@@ -136,6 +140,11 @@ export function DeployPage() {
       rt.scene.add(pathGroup.current);
       setStats({ points: pointsRef.current.length, lengthM: lengthRef.current });
     }
+    if (t - lastInfo.current > 400) {
+      lastInfo.current = t;
+      const s = rt.status;
+      setArInfo({ tracking: s.tracking, frames: s.frames, space: s.space, error: s.error });
+    }
   }, []);
 
   const resetDrawing = () => {
@@ -144,6 +153,8 @@ export function DeployPage() {
     lengthRef.current = 0;
     agentObjs.current = [];
     pathGroup.current = null;
+    stopRequested.current = false;
+    setArInfo(null);
     setPlacements([]);
     setStats({ points: 0, lengthM: 0 });
     recRef.current = "idle";
@@ -165,7 +176,9 @@ export function DeployPage() {
         onSelect: () => tapRef.current(),
         onEnd: () => {
           rtRef.current = null;
-          setPhase(pointsRef.current.length >= 2 ? "review" : "setup");
+          // Stop (or Android's back button after drawing) always goes to Review, never back to setup.
+          setStats({ points: pointsRef.current.length, lengthM: lengthRef.current });
+          setPhase(stopRequested.current || pointsRef.current.length >= 1 ? "review" : "setup");
         },
       });
       if (!rtRef.current.hasOverlay) speak("This phone hides the buttons in camera mode, so use taps. Stand at ARRIVA's spot and tap the screen to start drawing.");
@@ -195,6 +208,7 @@ export function DeployPage() {
     setRec("recording");
   };
   const stop = () => {
+    stopRequested.current = true;
     recRef.current = "idle";
     setRec("idle");
     setStats({ points: pointsRef.current.length, lengthM: lengthRef.current });
@@ -206,7 +220,7 @@ export function DeployPage() {
     if (!nextAgent) return;
     const pts = pointsRef.current;
     const at = rtRef.current ? rtRef.current.devicePoint() : pts[pts.length - 1];
-    addPoint(at);
+    addPoint(at, true); // every agent gets its own point, even if the phone hasn't moved
     placeAgent(nextAgent, pointsRef.current.length - 1, pointsRef.current[pointsRef.current.length - 1]);
   };
 
@@ -264,9 +278,11 @@ export function DeployPage() {
     return (
       <div ref={overlayRef} className="fixed inset-0 z-50 flex flex-col justify-between bg-transparent p-4 text-pure-white" style={{ background: simulate ? "#0B1020" : "transparent" }}>
         <div className="flex items-start justify-between gap-2">
-          <div className="rounded-2xl bg-black/55 px-4 py-2 backdrop-blur">
+          <div className="rounded-2xl bg-black/60 px-4 py-2">
             <p className="text-xs font-bold uppercase tracking-wide">{rec === "recording" ? "● Drawing" : rec === "paused" ? "Paused" : "Ready"}{simulate && " · SIMULATION"}</p>
             <p className="text-sm">{stats.lengthM.toFixed(1)} m · {placements.length}/5 agents</p>
+            {arInfo && !arInfo.tracking && <p className="mt-1 text-xs font-semibold text-amber-300">Finding the floor… move the phone slowly side to side</p>}
+            {arInfo && <p className="mt-1 text-[10px] text-pure-white/60">AR {arInfo.tracking ? "tracking" : "not tracking"} · {arInfo.frames} frames · {arInfo.space}{arInfo.error ? ` · ${arInfo.error}` : ""}</p>}
           </div>
           <button onClick={stop} className="rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">Exit</button>
         </div>
@@ -324,6 +340,9 @@ export function DeployPage() {
             );
           })}
         </ul>
+        {!simulate && stats.lengthM < 0.5 && (
+          <p className="mt-4 rounded-xl bg-amber-500/20 p-3 text-sm">The camera recorded almost no movement. Tap "Draw again", wait for the camera picture and the "tracking" status, then walk.</p>
+        )}
         {notice && <p className="mt-4 rounded-xl bg-bright-red/15 p-3 text-sm text-pure-white">{notice}</p>}
         <button disabled={saving || placements.length < 5} onClick={deploy} className="mt-5 w-full rounded-2xl bg-pure-white py-3 text-sm font-semibold text-midnight-navy disabled:opacity-50">
           {saving ? "Deploying…" : placements.length < 5 ? `Place all five agents (${placements.length}/5)` : "Deploy AirGents"}
