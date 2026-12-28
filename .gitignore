@@ -35,6 +35,8 @@ server/
 
 # Frontend build copied into the image at build time, never committed
 public/
+# ...but the frontend's static assets (PWA manifests, service workers, icons) are source
+!frontend/public/
 
 # Secrets and environment files — NEVER commit real credentials or tokens.
 # .env.example is explicitly allowed as a template with placeholder values.

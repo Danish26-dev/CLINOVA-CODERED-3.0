@@ -1,0 +1,371 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useParams, useSearchParams } from "react-router-dom";
+import { Bell, Camera, MapPin } from "lucide-react";
+import * as THREE from "three";
+import { AgentAvatar } from "./AgentAvatar";
+import { AGENTS, AGENT_COLOR, AGENT_RADIUS_M, AGENT_ROLE, type AirGent, type Deployment } from "./agents";
+import { visitApi, AppApiError, type Booking, type CheckedIn, type VisitSummary } from "./airgentApi";
+import { animateAgent, arSupported, buildPath, createAgent, floorDistance, startAr, type AgentObject, type ArRuntime } from "./arScene";
+import { enableNotifications, gpsDistanceM, notificationsState, notify, setupPwa, speak } from "./pwa";
+import { Shell } from "./DeployPage";
+
+const SAYS: Record<AirGent, string> = {
+  ARRIVA: "You're checked in. Follow the line; I'll pass you to NAVIX.",
+  NAVIX: "I'm NAVIX. Keep following the line to your department.",
+  CONSULTA: "I'm CONSULTA. You've reached your consultation area. Please take a seat.",
+  SERVIX: "I'm SERVIX. I handle tests and services if your doctor sends you for them.",
+  CONTINUA: "I'm CONTINUA. I'll help with billing and your follow-up.",
+};
+
+type Step = "loading" | "welcome" | "digits" | "pick" | "checked-in" | "ar";
+
+export function VisitPage() {
+  const { hospitalId = "" } = useParams();
+  const [params] = useSearchParams();
+  const simulate = params.get("simulate") === "1";
+  const storeKey = `clinova-visit-${hospitalId}`;
+  const [summary, setSummary] = useState<VisitSummary | null>(null);
+  const [step, setStep] = useState<Step>("loading");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [perm, setPerm] = useState(notificationsState());
+  const [distance, setDistance] = useState<number | null>(null);
+  const [gpsState, setGpsState] = useState<"watching" | "denied" | "none">("none");
+  const [arrivaHello, setArrivaHello] = useState(false);
+  const [last4, setLast4] = useState("");
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [visit, setVisit] = useState<{ token: string; booking: CheckedIn["booking"] | null; deployment: Deployment | null; firstName: string | null } | null>(null);
+  const [met, setMet] = useState<AirGent[]>([]);
+  const [toast, setToast] = useState<{ agent: AirGent; text: string } | null>(null);
+  const [nextInfo, setNextInfo] = useState<{ agent: AirGent; m: number } | null>(null);
+
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const rtRef = useRef<ArRuntime | null>(null);
+  const triggered = useRef<Set<AirGent>>(new Set());
+  const agentObjs = useRef<AgentObject[]>([]);
+  const lastUi = useRef(0);
+
+  // ---------------- load + resume ----------------
+  useEffect(() => {
+    setupPwa();
+    visitApi
+      .summary(hospitalId)
+      .then(async (s) => {
+        setSummary(s);
+        const saved = localStorage.getItem(storeKey);
+        if (saved) {
+          try {
+            const r = await visitApi.resume(saved);
+            setVisit({ token: saved, booking: r.booking, deployment: r.deployment, firstName: null });
+            setStep("checked-in");
+            return;
+          } catch {
+            localStorage.removeItem(storeKey);
+          }
+        }
+        setStep("welcome");
+      })
+      .catch((e) => setError(e instanceof AppApiError ? e.message : "Could not reach the hospital."));
+  }, [hospitalId, storeKey]);
+
+  // ---------------- ARRIVA geofence (GPS, hospital scale) ----------------
+  useEffect(() => {
+    if (step !== "welcome" || !summary) return;
+    if (!summary.geofence || !navigator.geolocation) {
+      setGpsState("none");
+      return;
+    }
+    setGpsState("watching");
+    const id = navigator.geolocation.watchPosition(
+      (p) => {
+        const d = gpsDistanceM({ lat: p.coords.latitude, lng: p.coords.longitude }, summary.geofence!);
+        setDistance(Math.round(d));
+        if (d <= summary.geofence!.radiusM && !arrivaHello) {
+          setArrivaHello(true);
+          notify("ARRIVA", `Welcome to ${summary.name}. Tap to check in with me.`, "arriva-geofence");
+          speak(`Welcome to ${summary.name}. I'm ARRIVA. Let's check you in.`);
+        }
+      },
+      () => setGpsState("denied"),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+    );
+    return () => navigator.geolocation.clearWatch(id);
+  }, [step, summary, arrivaHello]);
+
+  const askNotifications = async () => setPerm(await enableNotifications());
+
+  // ---------------- check-in ----------------
+  const lookup = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const r = await visitApi.lookup(hospitalId, last4);
+      if (r.bookings.length === 0) setNotice("I couldn't find a booking for those digits. Check the number you booked with, or ask at reception.");
+      else {
+        setBookings(r.bookings);
+        setStep("pick");
+      }
+    } catch (e) {
+      setNotice(e instanceof AppApiError ? e.message : "Check-in failed. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pick = async (b: Booking) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const r = await visitApi.confirm(hospitalId, last4, b.appointmentId);
+      localStorage.setItem(storeKey, r.visitToken);
+      setVisit({ token: r.visitToken, booking: r.booking, deployment: r.deployment, firstName: r.firstName });
+      setStep("checked-in");
+      speak(`Thank you${r.firstName ? `, ${r.firstName}` : ""}. You're checked in for ${r.booking.department}.`);
+    } catch (e) {
+      setNotice(e instanceof AppApiError ? e.message : "Check-in failed. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---------------- agents (AR or simulation) ----------------
+  const meet = useCallback(
+    (agent: AirGent, distanceM: number) => {
+      if (triggered.current.has(agent) || !visit) return;
+      triggered.current.add(agent);
+      setMet((m) => [...m, agent]);
+      setToast({ agent, text: SAYS[agent] });
+      notify(agent, SAYS[agent], `agent-${agent}`);
+      speak(SAYS[agent]);
+      visitApi.reached(visit.token, agent, Math.min(distanceM, AGENT_RADIUS_M)).catch(() => undefined);
+    },
+    [visit]
+  );
+
+  const checkAgents = useCallback(
+    (pos: { x: number; z: number }) => {
+      const dep = visit?.deployment;
+      if (!dep) return;
+      let next: { agent: AirGent; m: number } | null = null;
+      for (const a of dep.agents) {
+        if (!a.position) continue;
+        const d = floorDistance(a.position, pos);
+        if (d <= AGENT_RADIUS_M) meet(a.agent, d);
+        else if (!triggered.current.has(a.agent) && (!next || AGENTS.indexOf(a.agent) < AGENTS.indexOf(next.agent))) next = { agent: a.agent, m: d - AGENT_RADIUS_M };
+      }
+      const now = performance.now();
+      if (now - lastUi.current > 400) {
+        lastUi.current = now;
+        setNextInfo(next);
+      }
+    },
+    [visit, meet]
+  );
+
+  const onFrame = useCallback(
+    (_rt: ArRuntime, t: number, cam: THREE.Vector3) => {
+      for (const a of agentObjs.current) animateAgent(a, t, cam);
+      checkAgents({ x: cam.x, z: cam.z });
+    },
+    [checkAgents]
+  );
+
+  const openCamera = async () => {
+    const dep = visit?.deployment;
+    if (!dep) return;
+    triggered.current = new Set();
+    setMet([]);
+    setToast(null);
+    setStep("ar");
+    if (simulate) return simulateWalk(dep);
+    try {
+      if (!(await arSupported())) throw new Error("AR needs Chrome on an Android phone with Google Play Services for AR.");
+      await new Promise((r) => requestAnimationFrame(r));
+      const rt = await startAr({
+        overlay: overlayRef.current!,
+        requireOverlay: false,
+        onFrame,
+        onEnd: () => {
+          rtRef.current = null;
+          setStep("checked-in");
+        },
+      });
+      rtRef.current = rt;
+      const placements = dep.agents.filter((a) => a.pointIndex != null).map((a) => ({ agent: a.agent, pointIndex: a.pointIndex! }));
+      rt.scene.add(buildPath(dep.path, placements, rt.floorY));
+      agentObjs.current = dep.agents.filter((a) => a.position).map((a) => createAgent(a.agent, a.position!, rt.floorY));
+      agentObjs.current.forEach((o) => rt.scene.add(o.group));
+    } catch (e) {
+      setStep("checked-in");
+      setNotice(e instanceof Error ? e.message : "Could not open the camera.");
+    }
+  };
+
+  /** Laptop-only simulation (?simulate=1): walks the recorded path. */
+  const simulateWalk = (dep: Deployment) => {
+    let i = 0;
+    const timer = setInterval(() => {
+      if (i >= dep.path.length) return clearInterval(timer);
+      const p = dep.path[i];
+      checkAgents({ x: p[0], z: p[2] });
+      i += 1;
+    }, 60);
+  };
+
+  const leaveVisit = () => {
+    localStorage.removeItem(storeKey);
+    setVisit(null);
+    setLast4("");
+    setStep("welcome");
+  };
+
+  // ---------------- render ----------------
+  if (error) return <Shell><p className="rounded-2xl bg-bright-red/15 p-5 text-sm">{error}</p></Shell>;
+  if (step === "loading" || !summary) return <Shell><p className="text-sm text-pure-white/70">Connecting…</p></Shell>;
+
+  if (step === "ar") {
+    return (
+      <div ref={overlayRef} className="fixed inset-0 z-50 flex flex-col justify-between p-4 text-pure-white" style={{ background: simulate ? "#0B1020" : "transparent" }}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex gap-1 rounded-2xl bg-black/55 p-2 backdrop-blur">
+            {AGENTS.map((a) => <AgentAvatar key={a} agent={a} size={30} dim={!met.includes(a)} />)}
+          </div>
+          <button onClick={() => (rtRef.current ? rtRef.current.end() : setStep("checked-in"))} className="rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">Exit</button>
+        </div>
+        <div className="space-y-2">
+          {nextInfo && (
+            <p className="mx-auto w-fit rounded-full bg-black/55 px-4 py-2 text-sm">
+              <span style={{ color: AGENT_COLOR[nextInfo.agent] }}>{nextInfo.agent}</span> in about {Math.max(0, nextInfo.m).toFixed(0)} m · follow the line
+            </p>
+          )}
+          {toast && (
+            <div className="flex items-center gap-3 rounded-2xl bg-pure-white/95 p-3 text-midnight-navy shadow-lg">
+              <AgentAvatar agent={toast.agent} size={48} />
+              <div>
+                <p className="text-sm font-bold" style={{ color: AGENT_COLOR[toast.agent] }}>{toast.agent}</p>
+                <p className="text-sm">{toast.text}</p>
+              </div>
+            </div>
+          )}
+          {simulate && <p className="text-center text-[11px] text-pure-white/60">SIMULATION: walking the recorded path</p>}
+        </div>
+      </div>
+    );
+  }
+
+  const notifBanner =
+    perm === "default" ? (
+      <button onClick={askNotifications} className="mt-4 flex w-full items-center gap-2 rounded-2xl bg-pure-white/10 p-3 text-left text-sm">
+        <Bell size={16} /> Turn on notifications so your AirGents can reach you
+      </button>
+    ) : null;
+
+  if (step === "welcome" || step === "digits") {
+    return (
+      <Shell>
+        <p className="text-xs uppercase tracking-wide text-pure-white/60">{summary.name}</p>
+        <div className="mt-4 flex items-center gap-4">
+          <AgentAvatar agent="ARRIVA" size={84} />
+          <div>
+            <p className="text-lg font-semibold">{arrivaHello ? "You're here!" : "Hi, I'm ARRIVA"}</p>
+            <p className="text-sm text-pure-white/70">{arrivaHello ? "Let's check you in." : "I'll check you in when you arrive."}</p>
+          </div>
+        </div>
+        {notifBanner}
+        {gpsState === "watching" && distance != null && !arrivaHello && (
+          <p className="mt-4 flex items-center gap-2 text-sm text-pure-white/70"><MapPin size={15} /> About {distance} m from the hospital entrance</p>
+        )}
+        {gpsState === "denied" && <p className="mt-4 text-xs text-pure-white/60">Location is off, so I can't tell when you arrive. You can still check in below.</p>}
+        <Card>
+          <p className="text-sm font-semibold">Check in</p>
+          <p className="mt-1 text-xs text-secondary-text">Enter the last 4 digits of the phone number you booked with.</p>
+          <input
+            value={last4}
+            onChange={(e) => setLast4(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="• • • •"
+            className="mt-3 w-full rounded-xl border border-cool-grey px-4 py-3 text-center text-2xl tracking-[0.6em] text-midnight-navy"
+          />
+          <button disabled={last4.length !== 4 || busy} onClick={lookup} className="mt-3 w-full rounded-xl py-3 text-sm font-semibold text-pure-white disabled:opacity-40" style={{ background: AGENT_COLOR.ARRIVA }}>
+            {busy ? "Checking…" : "Find my booking"}
+          </button>
+          {notice && <p className="mt-3 text-sm text-bright-red">{notice}</p>}
+        </Card>
+      </Shell>
+    );
+  }
+
+  if (step === "pick") {
+    return (
+      <Shell>
+        <div className="flex items-center gap-3">
+          <AgentAvatar agent="ARRIVA" size={56} />
+          <p className="text-base font-semibold">{bookings.length > 1 ? "Which booking are you here for?" : "Is this your booking?"}</p>
+        </div>
+        <ul className="mt-4 space-y-2">
+          {bookings.map((b) => (
+            <li key={b.appointmentId}>
+              <button disabled={busy} onClick={() => pick(b)} className="w-full rounded-2xl bg-pure-white p-4 text-left text-midnight-navy">
+                <p className="text-base font-semibold">{b.department}</p>
+                <p className="text-sm text-secondary-text">{b.date} at {b.time} · ref {b.reference}{b.patientInitial ? ` · ${b.patientInitial}.` : ""}</p>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {notice && <p className="mt-3 text-sm text-bright-red">{notice}</p>}
+        <button onClick={() => setStep("welcome")} className="mt-4 w-full text-sm text-pure-white/70 underline">Back</button>
+      </Shell>
+    );
+  }
+
+  // checked-in
+  const dep = visit?.deployment ?? null;
+  return (
+    <Shell>
+      <div className="flex items-center gap-3">
+        <AgentAvatar agent="ARRIVA" size={56} />
+        <div>
+          <p className="text-base font-semibold">You're checked in{visit?.firstName ? `, ${visit.firstName}` : ""}</p>
+          {visit?.booking && <p className="text-sm text-pure-white/70">{visit.booking.department} · {visit.booking.date} {visit.booking.time} · ref {visit.booking.reference}</p>}
+        </div>
+      </div>
+      {notifBanner}
+      {!dep ? (
+        <Card><p className="text-sm">The AirGents aren't set up in this building yet. Please go to the reception desk.</p></Card>
+      ) : (
+        <>
+          <Card>
+            <p className="text-sm font-semibold">Start at ARRIVA</p>
+            <p className="mt-1 text-xs text-secondary-text">Stand where this photo was taken and face the same way, then open the camera. Your AirGents will appear along the line.</p>
+            {dep.agents.find((a) => a.agent === "ARRIVA")?.hasPhoto && (
+              <img src={visitApi.photoUrl(hospitalId, dep.deploymentId, "ARRIVA")} alt="ARRIVA's spot" className="mt-3 aspect-[4/3] w-full rounded-xl object-cover" />
+            )}
+            <button onClick={openCamera} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-semibold text-pure-white" style={{ background: AGENT_COLOR.NAVIX }}>
+              <Camera size={17} /> Open camera
+            </button>
+          </Card>
+          <ul className="mt-4 space-y-2">
+            {AGENTS.map((a) => (
+              <li key={a} className="flex items-center gap-3 rounded-2xl bg-pure-white/10 p-3">
+                <AgentAvatar agent={a} size={38} dim={!met.includes(a)} />
+                <div className="flex-1">
+                  <p className="text-sm font-semibold" style={{ color: AGENT_COLOR[a] }}>{a}</p>
+                  <p className="text-xs text-pure-white/60">{AGENT_ROLE[a]}</p>
+                </div>
+                <span className="text-xs text-pure-white/60">{met.includes(a) ? "met" : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {notice && <p className="mt-4 rounded-xl bg-bright-red/15 p-3 text-sm">{notice}</p>}
+      <button onClick={leaveVisit} className="mt-6 w-full text-xs text-pure-white/50 underline">Not you? Check in again</button>
+    </Shell>
+  );
+}
+
+function Card({ children }: { children: ReactNode }) {
+  return <div className="mt-5 rounded-2xl bg-pure-white p-4 text-midnight-navy">{children}</div>;
+}
