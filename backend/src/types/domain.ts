@@ -77,6 +77,62 @@ export interface PatientJourney {
   lastInteractionAt: unknown;
   journeyStatus: "active" | "closed";
   updatedAt: unknown;
+  // ---- on-site journey (ARRIVA -> NAVIX -> CONSULTA -> SERVIX -> CONTINUA) ----
+  activeAgent?: AirGent | null;
+  arrival?: ArrivalState;
+  navigation?: NavigationState | null;
+  accessibility?: { wheelchairAccessible: boolean; avoidStairs: boolean };
+  /** Spatial node the patient was last confirmed at (QR scan or staff check). */
+  lastConfirmedNodeId?: string | null;
+  agentTimeline?: AgentTimelineEntry[];
+  /** SHA-256 of the patient navigation link token. The token itself is never stored. */
+  navigationTokenHash?: string | null;
+  navigationTokenExpiresAt?: string | null;
+}
+
+export type AirGent = "ARRIVA" | "NAVIX" | "CONSULTA" | "SERVIX" | "CONTINUA";
+
+/** NEAR_HOSPITAL comes from a geofence signal and is never treated as
+ *  arrival. CONFIRMED requires a QR anchor scan at an ARRIVA point or a
+ *  staff check-in. */
+export interface ArrivalState {
+  status: "NOT_ARRIVED" | "NEAR_HOSPITAL" | "CONFIRMED";
+  geofenceSource?: "DEVICE_GEOLOCATION" | "DEMO_SIMULATION" | null;
+  geofenceAt?: string | null;
+  confirmedBy?: "QR_ANCHOR" | "STAFF_CHECKIN" | null;
+  confirmedAt?: string | null;
+  confirmedNodeId?: string | null;
+}
+
+export interface NavigationState {
+  status: "ROUTED" | "COMPLETED" | "UNAVAILABLE";
+  purpose: "CONSULTATION" | "DIAGNOSTICS" | "CHECKOUT";
+  forAgent: AirGent; // who receives the patient at the destination
+  buildingId: string | null;
+  destinationId: string | null;
+  destinationNodeId: string | null;
+  destinationName: string;
+  sourceNodeId: string | null;
+  routeStatus: string; // spatial RouteStatus or a core reason code
+  reason?: string | null;
+  routeId?: string | null;
+  mapVersion?: number | null;
+  directions: Array<{ step: number; kind: string; text: string; distanceM: number | null }>;
+  floorTransitions: Array<{ fromFloorId: string; toFloorId: string; traversal: string }>;
+  knownWalkingDistanceMetres?: number | null;
+  distanceMetres?: number | null;
+  estimatedWalkingSeconds?: number | null;
+  wheelchairAccessible: boolean;
+  calculatedAt: string;
+  completedAt?: string | null;
+  completedBy?: "QR_ANCHOR" | "STAFF" | null;
+}
+
+export interface AgentTimelineEntry {
+  agent: AirGent;
+  action: string;
+  at: string;
+  detail?: string;
 }
 
 export type EscalationUrgency = "low" | "medium" | "high" | "emergency";

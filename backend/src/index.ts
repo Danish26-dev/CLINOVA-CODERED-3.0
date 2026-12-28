@@ -9,6 +9,8 @@ import fs from "node:fs";
 import { healthRouter } from "./routes/health.js";
 import { callsRouter } from "./routes/calls.js";
 import { vapiWebhookRouter, registerVapiWebhookRoute } from "./routes/vapiWebhook.js";
+import { journeyNavigationRouter } from "./routes/journeyNavigation.js";
+import { spatialEventsRouter } from "./routes/spatialEvents.js";
 import { attachRealtimeServer } from "./services/realtime.js";
 import { rateLimit } from "./middleware/rateLimit.js";
 import { ensureHospitalSeed, ensureKnowledgeSeed } from "./services/domainStore.js";
@@ -36,9 +38,12 @@ app.use(express.json({ limit: "1mb" }));
 // ---- API routes ----
 app.use("/api/vapi", rateLimit({ windowMs: 60_000, max: 600 })); // Vapi sends many events per call
 const generalLimiter = rateLimit({ windowMs: 60_000, max: 240 });
-app.use("/api", (req, res, next) => (req.path.startsWith("/vapi/") ? next() : generalLimiter(req, res, next)));
+// Machine-to-machine webhooks (Vapi, spatial service) have their own limiters.
+app.use("/api", (req, res, next) => (req.path.startsWith("/vapi/") || req.path === "/spatial/events" ? next() : generalLimiter(req, res, next)));
+app.use("/api", spatialEventsRouter);
 app.use("/api", healthRouter);
 app.use("/api", callsRouter);
+app.use("/api", journeyNavigationRouter);
 registerVapiWebhookRoute();
 app.use("/api/vapi", vapiWebhookRouter);
 

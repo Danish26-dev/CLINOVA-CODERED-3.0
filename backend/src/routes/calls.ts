@@ -11,7 +11,7 @@ export const callsRouter = Router();
 
 /** Optional staff-token gate for dashboard data. Enforced only when
  *  DASHBOARD_ACCESS_TOKEN is set (see docs/SECURITY.md). */
-function requireStaff(req: Request, res: Response, next: NextFunction): void {
+export function requireStaff(req: Request, res: Response, next: NextFunction): void {
   const expected = process.env.DASHBOARD_ACCESS_TOKEN;
   if (!expected) return next();
   if (req.header("x-clinova-staff-token") !== expected) {
@@ -21,7 +21,7 @@ function requireStaff(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-function requireFirestore(_req: Request, res: Response, next: NextFunction): void {
+export function requireFirestore(_req: Request, res: Response, next: NextFunction): void {
   if (!isFirestoreConfigured()) {
     res.status(503).json({ error: "firestore_unavailable" });
     return;
@@ -30,7 +30,7 @@ function requireFirestore(_req: Request, res: Response, next: NextFunction): voi
 }
 
 /** Hospital scope for every read. Only configured hospitals are accepted. */
-function hospitalScope(req: Request, res: Response): string | null {
+export function hospitalScope(req: Request, res: Response): string | null {
   const raw = typeof req.query.hospitalId === "string" && req.query.hospitalId ? req.query.hospitalId : DEMO_HOSPITAL_ID;
   if (!isKnownHospital(raw)) {
     res.status(404).json({ error: "unknown_hospital" });

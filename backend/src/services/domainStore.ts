@@ -283,6 +283,49 @@ export async function upsertJourney(
   });
 }
 
+/** Merges on-site journey fields (arrival, navigation, agent hand-offs).
+ *  Appends at most one timeline entry per call; the timeline is capped. */
+export async function patchJourneyOnSite(
+  hospitalId: string,
+  patientId: string,
+  patch: Partial<Pick<PatientJourney, "currentStage" | "activeAgent" | "arrival" | "navigation" | "accessibility" | "lastConfirmedNodeId" | "navigationTokenHash" | "navigationTokenExpiresAt" | "pendingTasks" | "journeyStatus">>,
+  timeline?: { agent: NonNullable<PatientJourney["activeAgent"]>; action: string; detail?: string }
+): Promise<PatientJourney> {
+  const ref = fs().collection(JOURNEYS).doc(journeyDocId(hospitalId, patientId));
+  return fs().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new Error("journey_not_found");
+    const existing = snap.data() as PatientJourney;
+    const agentTimeline = [...(existing.agentTimeline ?? [])];
+    if (timeline) agentTimeline.push({ ...timeline, at: new Date().toISOString() });
+    const next: Partial<PatientJourney> = {
+      ...patch,
+      agentTimeline: agentTimeline.slice(-50),
+      lastInteractionAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    tx.set(ref, next, { merge: true });
+    return { ...existing, ...next } as PatientJourney;
+  });
+}
+
+export async function getJourneyById(journeyId: string): Promise<PatientJourney | null> {
+  const snap = await fs().collection(JOURNEYS).doc(journeyId).get();
+  return snap.exists ? (snap.data() as PatientJourney) : null;
+}
+
+export async function listJourneys(hospitalId: string, limit = 50): Promise<PatientJourney[]> {
+  const snap = await fs().collection(JOURNEYS).where("hospitalId", "==", hospitalId).limit(Math.min(200, limit)).get();
+  return snap.docs.map((d) => d.data() as PatientJourney);
+}
+
+export async function getPatient(hospitalId: string, patientId: string): Promise<Patient | null> {
+  const snap = await fs().collection(PATIENTS).doc(patientId).get();
+  if (!snap.exists) return null;
+  const p = snap.data() as Patient;
+  return p.hospitalId === hospitalId ? p : null;
+}
+
 export async function getJourney(hospitalId: string, patientId: string): Promise<PatientJourney | null> {
   const snap = await fs().collection(JOURNEYS).doc(journeyDocId(hospitalId, patientId)).get();
   if (!snap.exists) return null;
