@@ -66,9 +66,10 @@ function isLive(s: LiveCallSession): boolean {
 }
 
 function formatDuration(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return "—";
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";
+  const whole = Math.floor(seconds); // Vapi reports fractional seconds
+  const m = Math.floor(whole / 60);
+  const s = whole % 60;
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 

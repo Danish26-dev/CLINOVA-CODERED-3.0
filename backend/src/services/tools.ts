@@ -58,6 +58,15 @@ function isoWeekday(date: string): number {
   return js === 0 ? 7 : js;
 }
 
+/** "Tuesday, 29 December 2026 (2026-12-29)" — spoken results carry the
+ *  weekday so the model never has to work it out (it got this wrong on a
+ *  real call). */
+function spokenDate(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  const label = d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return `${label} (${date})`;
+}
+
 function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -109,7 +118,7 @@ async function lookupPatient(ctx: ToolContext, raw: unknown): Promise<ToolOutcom
     ok: true,
     patientId: patient.patientId,
     message: appointment
-      ? `Returning patient verified by phone${patient.name ? `: ${patient.name}` : ""}. Active appointment: ${appointment.departmentId} on ${appointment.appointmentDate} at ${appointment.appointmentTime} (reference ${appointment.appointmentId.slice(0, 8)}).`
+      ? `Returning patient verified by phone${patient.name ? `: ${patient.name}` : ""}. Active appointment: ${appointment.departmentId} on ${spokenDate(appointment.appointmentDate)} at ${appointment.appointmentTime} (reference ${appointment.appointmentId.slice(0, 8)}).`
       : `Returning patient verified by phone${patient.name ? `: ${patient.name}` : ""}. No active appointment on record.`,
     data: { found: true, patientId: patient.patientId, hasActiveAppointment: !!appointment },
   };
@@ -135,19 +144,19 @@ async function checkAvailability(ctx: ToolContext, raw: unknown): Promise<ToolOu
     return { ok: false, message: "That date is in the past. Please choose a future date." };
   }
   if (!hospital.workingDays.includes(isoWeekday(args.preferredDate))) {
-    return { ok: true, message: `${department} has no appointment slots on ${args.preferredDate} (the hospital is closed for appointments that day).`, data: { department, date: args.preferredDate, slots: [] } };
+    return { ok: true, message: `${department} has no appointment slots on ${spokenDate(args.preferredDate)} (the hospital is closed for appointments that day).`, data: { department, date: args.preferredDate, slots: [] } };
   }
   const free = await listAvailableSlots(ctx.hospitalId, department, args.preferredDate, hospital.appointmentSlots);
   if (free.length === 0) {
-    return { ok: true, message: `No ${department} slots are left on ${args.preferredDate}.`, data: { department, date: args.preferredDate, slots: [] } };
+    return { ok: true, message: `No ${department} slots are left on ${spokenDate(args.preferredDate)}.`, data: { department, date: args.preferredDate, slots: [] } };
   }
   const preferredFree = args.preferredTime ? free.includes(args.preferredTime) : null;
   const message =
     preferredFree === true
-      ? `${args.preferredTime} on ${args.preferredDate} is available in ${department}.`
+      ? `${args.preferredTime} on ${spokenDate(args.preferredDate)} is available in ${department}.`
       : preferredFree === false
-        ? `${args.preferredTime} is taken. Available ${department} times on ${args.preferredDate}: ${free.slice(0, 6).join(", ")}.`
-        : `Available ${department} times on ${args.preferredDate}: ${free.slice(0, 6).join(", ")}.`;
+        ? `${args.preferredTime} is taken. Available ${department} times on ${spokenDate(args.preferredDate)}: ${free.slice(0, 6).join(", ")}.`
+        : `Available ${department} times on ${spokenDate(args.preferredDate)}: ${free.slice(0, 6).join(", ")}.`;
   return { ok: true, message, data: { department, date: args.preferredDate, slots: free } };
 }
 
@@ -171,7 +180,7 @@ async function bookAppointment(ctx: ToolContext, raw: unknown): Promise<ToolOutc
   const department = normaliseDepartment(args.department, hospital.departments);
   if (!department) return { ok: false, message: `"${args.department}" is not a department here. Available: ${hospital.departments.join(", ")}.` };
   if (args.date < today()) return { ok: false, message: "That date is in the past." };
-  if (!hospital.workingDays.includes(isoWeekday(args.date))) return { ok: false, message: `No appointments are offered on ${args.date}.` };
+  if (!hospital.workingDays.includes(isoWeekday(args.date))) return { ok: false, message: `No appointments are offered on ${spokenDate(args.date)}.` };
   if (!hospital.appointmentSlots.includes(args.time)) {
     return { ok: false, message: `${args.time} is not a bookable slot. Bookable times: ${hospital.appointmentSlots.join(", ")}.` };
   }
@@ -215,7 +224,7 @@ async function bookAppointment(ctx: ToolContext, raw: unknown): Promise<ToolOutc
   return {
     ok: true,
     patientId: patient.patientId,
-    message: `Booked: ${department} on ${args.date} at ${args.time}. Booking reference ${ref}.`,
+    message: `Booked: ${department} on ${spokenDate(args.date)} at ${args.time}. Booking reference ${ref}.`,
     data: { appointmentId: result.appointment.appointmentId, reference: ref, department, date: args.date, time: args.time },
   };
 }
@@ -234,7 +243,7 @@ async function rescheduleAppointment(ctx: ToolContext, raw: unknown): Promise<To
   if (!patient) return { ok: false, message: "I couldn't verify a patient record for this phone number, so I can't change an appointment. I'll connect you to staff." };
   const hospital = await requireHospital(ctx);
   if (args.newDate < today()) return { ok: false, message: "That date is in the past." };
-  if (!hospital.workingDays.includes(isoWeekday(args.newDate))) return { ok: false, message: `No appointments are offered on ${args.newDate}.` };
+  if (!hospital.workingDays.includes(isoWeekday(args.newDate))) return { ok: false, message: `No appointments are offered on ${spokenDate(args.newDate)}.` };
   if (!hospital.appointmentSlots.includes(args.newTime)) return { ok: false, message: `${args.newTime} is not a bookable slot.` };
 
   const existing = await findActiveAppointmentForPatient(ctx.hospitalId, patient.patientId);
@@ -259,7 +268,7 @@ async function rescheduleAppointment(ctx: ToolContext, raw: unknown): Promise<To
   return {
     ok: true,
     patientId: patient.patientId,
-    message: `Rescheduled your ${existing.departmentId} appointment from ${existing.appointmentDate} ${existing.appointmentTime} to ${args.newDate} at ${args.newTime}.`,
+    message: `Rescheduled your ${existing.departmentId} appointment from ${spokenDate(existing.appointmentDate)} at ${existing.appointmentTime} to ${spokenDate(args.newDate)} at ${args.newTime}.`,
     data: { appointmentId: existing.appointmentId, newDate: args.newDate, newTime: args.newTime },
   };
 }
