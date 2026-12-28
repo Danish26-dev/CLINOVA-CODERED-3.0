@@ -31,6 +31,18 @@ export interface VapiCall {
   };
 }
 
+/** One entry of message.toolCallList (Vapi "tool-calls" server message).
+ *  `function.arguments` arrives as an already-parsed object per Vapi's
+ *  docs, but is accepted as a JSON string too, defensively. */
+export interface VapiToolCall {
+  id: string;
+  type?: string;
+  function: {
+    name: string;
+    arguments?: Record<string, unknown> | string;
+  };
+}
+
 export interface VapiArtifact {
   transcript?: string;
   messages?: unknown[];
@@ -63,6 +75,9 @@ export interface VapiMessage {
   endedAt?: string;
   artifact?: VapiArtifact;
   cost?: number;
+
+  // tool-calls
+  toolCallList?: VapiToolCall[];
 
   // provider failure (surfaces via status-update with status "failed", or a
   // dedicated message depending on Vapi account config — handled defensively)

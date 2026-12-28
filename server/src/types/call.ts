@@ -22,6 +22,14 @@ export interface TranscriptLine {
   timestamp: string;
 }
 
+export interface ToolActivity {
+  toolCallId: string;
+  toolName: string;
+  status: "started" | "completed" | "failed";
+  resultSummary: string | null;
+  timestamp: string;
+}
+
 export interface CallSessionRecord {
   callId: string; // Vapi call.id — the unique identifier for this session, end to end
   assistantId: string | null;
@@ -32,6 +40,19 @@ export interface CallSessionRecord {
   direction: "INBOUND";
 
   callerNumberMasked: string;
+  /** Full caller number from telephony (Twilio via Vapi). Server-side only —
+   *  stripped from every REST response and socket payload (see
+   *  services/sanitize.ts). Used as the trusted identity anchor for tools. */
+  callerNumberProtected?: string | null;
+  patientId?: string | null;
+  language?: string | null;
+  currentIntent?: string | null;
+  escalationStatus?: "none" | "open" | "acknowledged" | "resolved";
+  /** Set once CLINOVA Guard has raised an emergency escalation for this call. */
+  guardTriggered?: boolean;
+  summaryStatus?: "pending" | "completed" | "failed";
+  intelligence?: Record<string, unknown> | null;
+  toolActivity?: ToolActivity[];
   status: CallStatus;
 
   startedAt: string | null;

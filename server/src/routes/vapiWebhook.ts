@@ -1,43 +1,80 @@
 import { Router, type Request, type Response } from "express";
-import { randomUUID } from "node:crypto";
-import { isVapiWebhookBody, type VapiMessage } from "../types/vapi.js";
-import { mapVapiStatus, type CallSessionRecord, type TranscriptLine } from "../types/call.js";
-import { upsertCallSession, recordCallEvent, isFirestoreConfigured } from "../services/firestore.js";
+import { timingSafeEqual } from "node:crypto";
+import { isVapiWebhookBody, type VapiMessage, type VapiToolCall } from "../types/vapi.js";
+import { mapVapiStatus, type CallSessionRecord } from "../types/call.js";
+import {
+  upsertCallSession,
+  recordCallEvent,
+  isFirestoreConfigured,
+  getCallSession,
+  appendFinalTranscriptLine,
+  recordToolActivity,
+} from "../services/firestore.js";
 import { broadcast } from "../services/realtime.js";
 import { resolveHospitalId, maskPhoneNumber } from "../services/hospital.js";
+import { findPatientByPhone, getStoredToolResult, storeToolResult, writeAuditLog } from "../services/domainStore.js";
+import { executeTool } from "../services/tools.js";
+import { runGuardCheck } from "../services/guard.js";
+import { runPostCallIntelligence } from "../services/postCall.js";
 
 export const vapiWebhookRouter = Router();
 
-function requireBearerToken(req: Request, res: Response): boolean {
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
+/**
+ * Vapi authenticates server webhooks with a Custom Credential configured in
+ * the Vapi dashboard (Integrations -> Server Configuration), referenced by
+ * the assistant's server.credentialId. The two Bearer-Token credential
+ * shapes Vapi documents are accepted:
+ *   - Authorization: Bearer <token>   (default)
+ *   - X-Vapi-Secret: <token>          (legacy inline-secret behaviour)
+ * The token is a server-side secret held by Vapi and Secret Manager; it is
+ * never in the frontend bundle. Comparison is constant-time.
+ */
+function requireVapiAuth(req: Request, res: Response): boolean {
   const expected = process.env.VAPI_WEBHOOK_BEARER_TOKEN;
   if (!expected) {
-    // Misconfiguration must be visible, not silently permissive.
     console.error("[vapi-webhook] VAPI_WEBHOOK_BEARER_TOKEN is not set — rejecting all webhook requests.");
     res.status(500).json({ error: "server_misconfigured" });
     return false;
   }
-  const header = req.header("authorization") || "";
-  const expectedHeader = `Bearer ${expected}`;
-  if (header !== expectedHeader) {
+  const auth = req.header("authorization") || "";
+  const legacy = req.header("x-vapi-secret") || "";
+  const ok = (auth.startsWith("Bearer ") && safeEqual(auth.slice(7), expected)) || (legacy !== "" && safeEqual(legacy, expected));
+  if (!ok) {
     res.status(401).json({ error: "unauthorized" });
     return false;
   }
   return true;
 }
 
-/** Stable, deterministic ID for a webhook delivery, used to deduplicate exact
- *  repeat deliveries (Vapi, like most webhook senders, may retry on timeout).
- *  Falls back to a random ID only when there's genuinely nothing to key on. */
-function deriveEventId(callId: string | undefined, message: VapiMessage): string {
-  const parts = [callId ?? "no-call", message.type, message.timestamp ?? "", message.transcriptType ?? "", message.transcript ?? message.status ?? ""];
+/** Stable ID for a webhook delivery, so exact retries dedupe in call_events. */
+function deriveEventId(callId: string, message: VapiMessage): string {
+  const toolIds = message.toolCallList?.map((t) => t.id).join(",") ?? "";
+  const parts = [callId, message.type, message.timestamp ?? "", message.transcriptType ?? "", message.role ?? "", message.transcript ?? message.status ?? "", toolIds];
   return Buffer.from(parts.join("|")).toString("base64url").slice(0, 120);
 }
 
+function summarisePayload(message: VapiMessage): Record<string, unknown> {
+  // No transcript text or caller numbers in the event log — the session
+  // document holds those; this collection is delivery tracing only.
+  return {
+    type: message.type,
+    status: message.status,
+    transcriptType: message.transcriptType,
+    role: message.role,
+    endedReason: message.endedReason,
+    toolNames: message.toolCallList?.map((t) => t.function?.name),
+  };
+}
+
 export function registerVapiWebhookRoute(): void {
-  // express.json() is applied at the app level (see index.ts) before this
-  // router is mounted, so req.body is already a parsed object here.
   vapiWebhookRouter.post("/webhook", async (req: Request, res: Response) => {
-    if (!requireBearerToken(req, res)) return;
+    if (!requireVapiAuth(req, res)) return;
 
     if (!isVapiWebhookBody(req.body)) {
       res.status(400).json({ error: "invalid_payload", detail: "expected { message: {...} }" });
@@ -46,90 +83,96 @@ export function registerVapiWebhookRoute(): void {
 
     const message = req.body.message;
     const callId = message.call?.id;
-
-    // Acknowledge quickly for informational events even if callId is missing
-    // (shouldn't happen per Vapi's docs, but we must not crash on it).
     if (!callId) {
-      console.warn(`[vapi-webhook] received "${message.type}" with no call.id — acknowledging without persisting.`);
+      console.warn(`[vapi-webhook] "${message.type}" with no call.id — acknowledged without persisting.`);
+      if (message.type === "tool-calls") {
+        res.status(200).json({ results: (message.toolCallList ?? []).map((t) => ({ toolCallId: t.id, error: "No call context — cannot run this action." })) });
+        return;
+      }
       res.status(200).json({ received: true });
       return;
     }
 
-    const hospitalId = resolveHospitalId(message.call?.assistantId, message.call?.phoneNumberId);
-    const eventId = deriveEventId(callId, message);
-
-    try {
-      if (isFirestoreConfigured()) {
-        await recordCallEvent({
-          eventId,
-          callId,
-          hospitalId,
-          type: message.type,
-          payloadSummary: summarisePayload(message),
-        });
+    if (!isFirestoreConfigured()) {
+      console.error("[vapi-webhook] Firestore unavailable — cannot persist.");
+      if (message.type === "tool-calls") {
+        res.status(200).json({ results: (message.toolCallList ?? []).map((t) => ({ toolCallId: t.id, error: "The hospital system is unavailable right now." })) });
+        return;
       }
-
-      await handleMessage(callId, hospitalId, message);
-    } catch (err) {
-      // A Firestore error must not look like success, but it also shouldn't
-      // make Vapi believe the call itself failed — log loudly, ack receipt.
-      console.error(`[vapi-webhook] failed to process "${message.type}" for call ${callId}:`, err);
       res.status(200).json({ received: true, processingError: true });
       return;
     }
 
-    res.status(200).json({ received: true });
-  });
-}
+    const hospitalId = resolveHospitalId(message.call?.assistantId, message.call?.phoneNumberId);
 
-function summarisePayload(message: VapiMessage): Record<string, unknown> {
-  // Deliberately exclude full transcript text / caller numbers from the
-  // audit-event record's summary — the session document holds the real
-  // (masked) data; event history is for delivery/debug tracing only.
-  return {
-    type: message.type,
-    status: message.status,
-    transcriptType: message.transcriptType,
-    role: message.role,
-    endedReason: message.endedReason,
-  };
+    try {
+      await recordCallEvent({ eventId: deriveEventId(callId, message), callId, hospitalId, type: message.type, payloadSummary: summarisePayload(message) });
+
+      // tool-calls is the one synchronous request/response message: Vapi
+      // waits for the results array, so it's handled and answered inline.
+      if (message.type === "tool-calls") {
+        const results = await handleToolCalls(callId, hospitalId, message);
+        res.status(200).json({ results });
+        return;
+      }
+
+      if (message.type === "end-of-call-report") {
+        await handleEndOfCallReport(callId, hospitalId, message);
+        // Acknowledge first; Vertex AI summarisation runs afterwards.
+        res.status(200).json({ received: true });
+        runPostCallIntelligence(callId).catch((err) => console.error(`[post-call] ${callId}:`, err));
+        return;
+      }
+
+      await handleMessage(callId, hospitalId, message);
+    } catch (err) {
+      console.error(`[vapi-webhook] failed to process "${message.type}" for call ${callId}:`, err instanceof Error ? err.message : err);
+      if (!res.headersSent) res.status(200).json({ received: true, processingError: true });
+      return;
+    }
+
+    if (!res.headersSent) res.status(200).json({ received: true });
+  });
 }
 
 async function handleMessage(callId: string, hospitalId: string, message: VapiMessage): Promise<void> {
   switch (message.type) {
     case "status-update":
-      await handleStatusUpdate(callId, hospitalId, message);
-      return;
+      return handleStatusUpdate(callId, hospitalId, message);
     case "transcript":
-      await handleTranscript(callId, hospitalId, message);
-      return;
+    case 'transcript[transcriptType="final"]':
+      return handleTranscript(callId, hospitalId, message);
     case "speech-update":
-      await handleSpeechUpdate(callId, hospitalId, message);
-      return;
+      return handleSpeechUpdate(callId, hospitalId, message);
     case "conversation-update":
-      await handleConversationUpdate(callId, hospitalId, message);
-      return;
-    case "end-of-call-report":
-      await handleEndOfCallReport(callId, hospitalId, message);
+      broadcast("clinova:conversation:updated", callId, hospitalId, { messageCount: Array.isArray(message.conversation) ? message.conversation.length : 0 });
       return;
     case "hang":
-      await handleProviderFailure(callId, hospitalId, message, "hang");
-      return;
+      return handleProviderFailure(callId, hospitalId, message, "hang");
     default:
-      if (message.type === "provider.failed") {
-        await handleProviderFailure(callId, hospitalId, message, "provider.failed");
-        return;
-      }
-      // tool-calls and any other message types are intentionally not handled
-      // here: this MVP's assistant has no registered server-executed tools,
-      // and fabricating a tool response would violate the "do not invent
-      // tool responses" requirement. Acknowledge and move on.
-      console.log(`[vapi-webhook] no handler for message type "${message.type}" — acknowledged, not processed.`);
+      if (message.type === "provider.failed") return handleProviderFailure(callId, hospitalId, message, "provider.failed");
+      console.log(`[vapi-webhook] no handler for "${message.type}" — acknowledged.`);
   }
+}
+
+/** Ensures the session has the trusted caller number + resolved patient. */
+async function ensureCallerContext(callId: string, hospitalId: string, message: VapiMessage): Promise<CallSessionRecord | null> {
+  const existing = await getCallSession(callId);
+  const number = message.call?.customer?.number ?? existing?.callerNumberProtected ?? null;
+  if (existing?.callerNumberProtected || !number) return existing;
+  const patient = await findPatientByPhone(hospitalId, number);
+  await upsertCallSession(callId, {
+    hospitalId,
+    callerNumberProtected: number,
+    callerNumberMasked: maskPhoneNumber(number),
+    patientId: patient?.patientId ?? existing?.patientId ?? null,
+  });
+  return getCallSession(callId);
 }
 
 async function handleStatusUpdate(callId: string, hospitalId: string, message: VapiMessage): Promise<void> {
   const status = mapVapiStatus(message.status ?? message.call?.status);
+  const number = message.call?.customer?.number ?? null;
   const patch: Partial<CallSessionRecord> = {
     assistantId: message.call?.assistantId ?? null,
     phoneNumberId: message.call?.phoneNumberId ?? null,
@@ -138,101 +181,136 @@ async function handleStatusUpdate(callId: string, hospitalId: string, message: V
     direction: "INBOUND",
     status,
   };
-
-  if (status === "ringing") {
-    patch.callerNumberMasked = maskPhoneNumber(message.call?.customer?.number);
-    patch.startedAt = message.call?.startedAt ?? new Date().toISOString();
+  if (number) {
+    patch.callerNumberProtected = number;
+    patch.callerNumberMasked = maskPhoneNumber(number);
+    const patient = await findPatientByPhone(hospitalId, number);
+    if (patient) patch.patientId = patient.patientId;
   }
-
-  if (isFirestoreConfigured()) {
-    await upsertCallSession(callId, patch, { protectTerminalStatus: true });
+  if (status === "ringing" || status === "in-progress") {
+    const existing = await getCallSession(callId);
+    if (!existing?.startedAt) patch.startedAt = message.call?.startedAt ?? new Date().toISOString();
+    if (!existing) patch.escalationStatus = "none";
   }
+  if (status === "completed" && message.call?.endedReason) patch.endedReason = message.call.endedReason;
 
-  const eventType = status === "ringing" ? "clinova:call:incoming" : status === "in-progress" ? "clinova:call:active" : "clinova:call:updated";
-  broadcast(eventType, callId, hospitalId, { status, callerNumberMasked: patch.callerNumberMasked });
+  await upsertCallSession(callId, patch, { protectTerminalStatus: true });
+
+  const eventType = status === "ringing" ? "clinova:call:incoming" : status === "in-progress" ? "clinova:call:active" : status === "completed" ? "clinova:call:completed" : "clinova:call:updated";
+  broadcast(eventType, callId, hospitalId, { status, callerNumberMasked: patch.callerNumberMasked, patientId: patch.patientId ?? null, startedAt: patch.startedAt });
 }
 
-// Transcript dedup: Vapi sends repeated "partial" updates for the same
-// utterance as the caller/assistant keeps speaking, then one "final". We only
-// ever want ONE line per utterance in the persisted transcript array, so we
-// replace the last line from the same speaker while it's still partial,
-// instead of appending every partial as a new permanent row.
 async function handleTranscript(callId: string, hospitalId: string, message: VapiMessage): Promise<void> {
   if (!message.transcript) return;
-  const speaker: TranscriptLine["speaker"] = message.role === "assistant" ? "assistant" : "caller";
-  const isFinal = message.transcriptType === "final";
+  const speaker = message.role === "assistant" ? "assistant" : "caller";
+  const isFinal = message.transcriptType === "final" || message.type === 'transcript[transcriptType="final"]';
+  const timestamp = new Date().toISOString();
 
-  const line: TranscriptLine = {
-    speaker,
-    text: message.transcript,
-    isFinal,
-    timestamp: new Date().toISOString(),
-  };
-
-  if (isFirestoreConfigured()) {
-    const { getCallSession } = await import("../services/firestore.js");
-    const existing = await getCallSession(callId);
-    const transcript = existing?.transcript ? [...existing.transcript] : [];
-    const last = transcript[transcript.length - 1];
-    if (last && last.speaker === speaker && !last.isFinal) {
-      transcript[transcript.length - 1] = line; // replace the in-progress partial
-    } else {
-      transcript.push(line);
-    }
-    await upsertCallSession(callId, { hospitalId, transcript });
+  // Partials: live broadcast only (the dashboard replaces the in-progress line).
+  if (!isFinal) {
+    broadcast("clinova:transcript:updated", callId, hospitalId, { speaker, text: message.transcript, isFinal: false, timestamp });
+    return;
   }
 
-  broadcast("clinova:transcript:updated", callId, hospitalId, { speaker, text: message.transcript, isFinal });
+  const appended = await appendFinalTranscriptLine(callId, hospitalId, { speaker, text: message.transcript, timestamp });
+  broadcast("clinova:transcript:updated", callId, hospitalId, { speaker, text: message.transcript, isFinal: true, timestamp });
+
+  // CLINOVA Guard runs on every new final caller line, independent of any
+  // tool call or model decision.
+  if (appended && speaker === "caller") {
+    const session = await ensureCallerContext(callId, hospitalId, message);
+    if (!session?.guardTriggered) {
+      const flagged = await runGuardCheck({ hospitalId, callId, patientId: session?.patientId ?? null, text: message.transcript });
+      if (flagged) await upsertCallSession(callId, { escalationStatus: "open", guardTriggered: true });
+    }
+  }
 }
 
 async function handleSpeechUpdate(callId: string, hospitalId: string, message: VapiMessage): Promise<void> {
-  const speaking = message.speechStatus === "started";
-  const who: "ASSISTANT_SPEAKING" | "LISTENING" = message.role === "assistant" && speaking ? "ASSISTANT_SPEAKING" : "LISTENING";
-  broadcast("clinova:assistant:speaking", callId, hospitalId, { state: who });
+  const started = message.speechStatus === "started";
+  const state = message.role === "assistant" && started ? "ASSISTANT_SPEAKING" : message.role === "user" && started ? "USER_SPEAKING" : "LISTENING";
+  broadcast("clinova:assistant:speaking", callId, hospitalId, { state });
 }
 
-async function handleConversationUpdate(callId: string, hospitalId: string, message: VapiMessage): Promise<void> {
-  // We don't persist the raw conversation blob (transcript array already
-  // covers the displayable history); this event mainly exists to let the
-  // dashboard know a sync point occurred.
-  broadcast("clinova:conversation:updated", callId, hospitalId, { messageCount: Array.isArray(message.conversation) ? message.conversation.length : 0 });
+function parseArgs(args: VapiToolCall["function"]["arguments"]): unknown {
+  if (typeof args === "string") {
+    try {
+      return JSON.parse(args);
+    } catch {
+      return {};
+    }
+  }
+  return args ?? {};
+}
+
+async function handleToolCalls(callId: string, hospitalId: string, message: VapiMessage): Promise<Array<{ toolCallId: string; result?: string; error?: string }>> {
+  const session = await ensureCallerContext(callId, hospitalId, message);
+  const ctx = { callId, hospitalId, callerNumber: session?.callerNumberProtected ?? message.call?.customer?.number ?? null };
+  const results: Array<{ toolCallId: string; result?: string; error?: string }> = [];
+
+  for (const call of message.toolCallList ?? []) {
+    const name = call.function?.name ?? "unknown";
+
+    // Idempotency: a retried delivery returns the stored outcome instead of
+    // executing again (prevents a duplicate booking on retry).
+    const stored = await getStoredToolResult(call.id);
+    if (stored) {
+      results.push(stored.ok ? { toolCallId: call.id, result: stored.output } : { toolCallId: call.id, error: stored.output });
+      continue;
+    }
+
+    const startedAt = new Date().toISOString();
+    await recordToolActivity(callId, { toolCallId: call.id, toolName: name, status: "started", resultSummary: null, timestamp: startedAt });
+    broadcast("clinova:tool:started", callId, hospitalId, { toolCallId: call.id, toolName: name });
+
+    const outcome = await executeTool(name, ctx, parseArgs(call.function?.arguments));
+
+    await storeToolResult({ toolCallId: call.id, callId, hospitalId, toolName: name, ok: outcome.ok, output: outcome.message });
+    await recordToolActivity(callId, { toolCallId: call.id, toolName: name, status: outcome.ok ? "completed" : "failed", resultSummary: outcome.message, timestamp: new Date().toISOString() });
+    if (outcome.patientId && !session?.patientId) await upsertCallSession(callId, { patientId: outcome.patientId });
+    if (name === "escalate_to_staff" && outcome.ok) await upsertCallSession(callId, { escalationStatus: "open" });
+
+    await writeAuditLog({ hospitalId, actor: `vapi-tool:${name}`, action: outcome.ok ? "tool-executed" : "tool-failed", entityType: "call", entityId: callId, metadata: { toolCallId: call.id } });
+    broadcast("clinova:tool:completed", callId, hospitalId, { toolCallId: call.id, toolName: name, ok: outcome.ok, result: outcome.message });
+
+    results.push(outcome.ok ? { toolCallId: call.id, result: outcome.message } : { toolCallId: call.id, error: outcome.message });
+  }
+  return results;
 }
 
 async function handleEndOfCallReport(callId: string, hospitalId: string, message: VapiMessage): Promise<void> {
+  const existing = await getCallSession(callId);
   const patch: Partial<CallSessionRecord> = {
     hospitalId,
     status: "completed",
     endedAt: message.endedAt ?? new Date().toISOString(),
-    durationSeconds: typeof message.durationSeconds === "number" ? message.durationSeconds : null,
-    summary: message.summary ?? null,
-    endedReason: message.endedReason ?? null,
+    durationSeconds: typeof message.durationSeconds === "number" ? message.durationSeconds : existing?.durationSeconds ?? null,
+    summary: message.summary ?? existing?.summary ?? null,
+    endedReason: message.endedReason ?? existing?.endedReason ?? null,
     cost: typeof message.cost === "number" ? message.cost : null,
+    summaryStatus: "pending",
   };
-
-  // Note: the dashboard already shows "completed" from the earlier
-  // status-update ("ended") — this report only enriches the same record
-  // with duration/summary/cost once it arrives, per the requirement that
-  // the UI must not wait for this report to mark the call as ended.
-  if (isFirestoreConfigured()) {
-    await upsertCallSession(callId, patch); // final report always wins — no protectTerminalStatus needed, this IS the terminal write
+  if (message.call?.customer?.number && !existing?.callerNumberProtected) {
+    patch.callerNumberProtected = message.call.customer.number;
+    patch.callerNumberMasked = maskPhoneNumber(message.call.customer.number);
   }
 
-  broadcast("clinova:call:completed", callId, hospitalId, {
-    durationSeconds: patch.durationSeconds,
-    summary: patch.summary,
-    endedReason: patch.endedReason,
-  });
+  // Backfill the transcript from the report's artifact if live transcript
+  // events weren't delivered (e.g. transcript not in the assistant's
+  // serverMessages). Only when nothing was captured live.
+  if ((!existing?.transcript || existing.transcript.length === 0) && Array.isArray(message.artifact?.messages)) {
+    const lines = (message.artifact!.messages as Array<{ role?: string; message?: string }>)
+      .filter((m) => (m.role === "user" || m.role === "bot" || m.role === "assistant") && typeof m.message === "string" && m.message.trim())
+      .map((m) => ({ speaker: (m.role === "user" ? "caller" : "assistant") as "caller" | "assistant", text: m.message as string, isFinal: true, timestamp: new Date().toISOString() }));
+    if (lines.length) patch.transcript = lines;
+  }
+
+  await upsertCallSession(callId, patch);
+  broadcast("clinova:call:completed", callId, hospitalId, { durationSeconds: patch.durationSeconds, summary: patch.summary, endedReason: patch.endedReason, summaryStatus: "pending" });
 }
 
 async function handleProviderFailure(callId: string, hospitalId: string, message: VapiMessage, reason: string): Promise<void> {
-  const patch: Partial<CallSessionRecord> = {
-    hospitalId,
-    status: "failed",
-    endedAt: new Date().toISOString(),
-    endedReason: message.endedReason ?? reason,
-  };
-  if (isFirestoreConfigured()) {
-    await upsertCallSession(callId, patch);
-  }
+  const patch: Partial<CallSessionRecord> = { hospitalId, status: "failed", endedAt: new Date().toISOString(), endedReason: message.endedReason ?? reason };
+  await upsertCallSession(callId, patch);
   broadcast("clinova:call:failed", callId, hospitalId, { reason: patch.endedReason });
 }
