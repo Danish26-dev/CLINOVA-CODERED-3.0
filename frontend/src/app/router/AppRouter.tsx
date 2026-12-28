@@ -42,6 +42,7 @@ import { PatientReceptionPage } from "../../features/patients/PatientReceptionPa
 // spatial mapping PWA
 import { MobileSpatialMappingPage } from "../../features/spatial-studio/MobileSpatialMappingPage";
 import { SpatialStudioPage } from "../../features/spatial-studio/SpatialStudioPage";
+import { ArDiagnosticsPage } from "../../features/spatial-studio/ArDiagnosticsPage";
 
 import { NotFoundPage } from "../../features/landing/NotFoundPage";
 
@@ -118,6 +119,7 @@ export function AppRouter() {
         <Route path="/spatial-studio" element={<Navigate to="/hospital/command/spatial-studio" replace />} />
 
         {/* ---- mobile spatial mapping PWA (not role-gated: opened via a shared link/token) ---- */}
+        <Route path="/spatial-map/diagnostics" element={<ArDiagnosticsPage />} />
         <Route path="/spatial-map/:sessionToken" element={<MobileSpatialMappingPage />} />
 
         <Route path="*" element={<NotFoundPage />} />

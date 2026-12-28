@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { detectCapabilities } from "../src/features/spatial-studio/arCapabilities.ts";
-import { arToFloor, initialState, localIssues, reduce, toPatch, fromPatch, type PencilState } from "../src/features/spatial-studio/pencilModel.ts";
+import { arToFloor, floorToAr, initialState, localIssues, reduce, toPatch, fromPatch, type PencilState } from "../src/features/spatial-studio/pencilModel.ts";
 
 describe("AR capability detection", () => {
   it("chooses WebXR AR only when immersive-ar is confirmed on a secure page", async () => {
@@ -133,5 +133,36 @@ describe("AR to floor conversion", () => {
     const p = arToFloor(turned, 1 - 5, 1);
     close(p.x, 10);
     close(p.y, 25);
+  });
+});
+
+describe("floor to AR (re-alignment after reopening)", () => {
+  it("is the exact inverse of arToFloor for any reference", () => {
+    for (const [heading, yaw] of [[0, 0], [90, 0.5], [217, -2.1], [-45, 3]]) {
+      const ref = { floorX: 12.5, floorY: -3, headingDeg: heading, worldX: 0.7, worldZ: -1.2, yawRad: yaw, source: "QR_ANCHOR" as const };
+      for (const [fx, fy] of [[12.5, -3], [20, 8], [-4, 30]]) {
+        const w = floorToAr(ref, fx, fy);
+        const back = arToFloor(ref, w.x, w.z);
+        assert.ok(Math.abs(back.x - fx) < 1e-9 && Math.abs(back.y - fy) < 1e-9, `${heading}/${yaw}/${fx},${fy}`);
+      }
+    }
+  });
+
+  it("puts the reference's own floor point exactly under the viewer", () => {
+    const ref = { floorX: 5, floorY: 5, headingDeg: 30, worldX: 2, worldZ: 3, yawRad: 1, source: "QR_ANCHOR" as const };
+    const w = floorToAr(ref, 5, 5);
+    assert.ok(Math.abs(w.x - 2) < 1e-9 && Math.abs(w.z - 3) < 1e-9);
+  });
+
+  it("a path saved in one session lands at the same physical spot in a new session scanned from a different stance", () => {
+    // Session 1: stand at the marker (floor 10,20 facing 0 deg), place a point 6 m ahead.
+    const s1 = { floorX: 10, floorY: 20, headingDeg: 0, worldX: 0, worldZ: 0, yawRad: 0, source: "QR_ANCHOR" as const };
+    const p = arToFloor(s1, 0, -6);
+    assert.ok(Math.abs(p.x - 10) < 1e-9 && Math.abs(p.y - 26) < 1e-9);
+    // Session 2: the phone's tracking origin is different (it started elsewhere, facing another way), but the user scans the same marker.
+    const s2 = { floorX: 10, floorY: 20, headingDeg: 0, worldX: 4, worldZ: -2, yawRad: Math.PI / 2, source: "QR_ANCHOR" as const };
+    const w = floorToAr(s2, p.x, p.y);
+    // 6 m "ahead" of a viewer yawed +90deg is toward -x in session coordinates.
+    assert.ok(Math.abs(w.x - (4 - 6)) < 1e-9 && Math.abs(w.z - -2) < 1e-9);
   });
 });
