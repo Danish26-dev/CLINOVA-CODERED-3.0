@@ -73,3 +73,14 @@ export async function compressPhoto(file: File, maxSide = 1280): Promise<Blob> {
   }
   throw new Error("Could not make the photo small enough. Try another photo.");
 }
+
+/** True when running as the installed home-screen app (not a Chrome tab). */
+export function isInstalledApp(): boolean {
+  return window.matchMedia?.("(display-mode: standalone)").matches || window.matchMedia?.("(display-mode: fullscreen)").matches || false;
+}
+
+/** Android intent link that opens the current page in a normal Chrome tab. */
+export function openInChromeHref(): string {
+  const u = new URL(window.location.href);
+  return `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=com.android.chrome;end`;
+}

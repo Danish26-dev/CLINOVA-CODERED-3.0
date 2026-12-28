@@ -6,7 +6,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { AGENTS, AGENT_COLOR, AGENT_ROLE, type AirGent, type FloorPoint } from "./agents";
 import { operatorApi, AppApiError, type DeploySession } from "./airgentApi";
 import { animateAgent, arSupported, buildPath, createAgent, disposeGroup, startAr, waitForElement, type AgentObject, type ArRuntime } from "./arScene";
-import { compressPhoto, setupPwa, speak } from "./pwa";
+import { compressPhoto, isInstalledApp, openInChromeHref, setupPwa, speak } from "./pwa";
 
 type Rec = "idle" | "recording" | "paused";
 type Placement = { agent: AirGent; pointIndex: number };
@@ -45,7 +45,20 @@ export function DeployPage() {
   const lastInfo = useRef(0);
   const lengthRef = useRef(0);
   const stopRequested = useRef(false);
-  const [arInfo, setArInfo] = useState<{ tracking: boolean; frames: number; space: string; error: string | null } | null>(null);
+  const [arInfo, setArInfo] = useState<{ tracking: boolean; frames: number; trackedFrames: number; seconds: number; space: string; error: string | null } | null>(null);
+  const installed = isInstalledApp();
+
+  // The drawing is saved on the phone as you go, so leaving AR (Stop, back button,
+  // or Android closing the camera) always lands on Review with Deploy, never loses the path.
+  const draftKey = `clinova-deploy-draft:${token}`;
+  const saveDraft = useCallback(() => {
+    try {
+      localStorage.setItem(draftKey, JSON.stringify({ points: pointsRef.current, placements: placementsRef.current, lengthM: lengthRef.current }));
+    } catch {
+      /* storage full or blocked */
+    }
+  }, [draftKey]);
+  const clearDraft = () => localStorage.removeItem(draftKey);
 
   useEffect(() => {
     setupPwa();
@@ -61,11 +74,25 @@ export function DeployPage() {
         const have: Partial<Record<AirGent, string>> = {};
         for (const a of s.deployment.agents) if (a.hasPhoto) have[a.agent] = "uploaded";
         setPhotos(have);
+        try {
+          const d = JSON.parse(localStorage.getItem(draftKey) ?? "null") as { points: FloorPoint[]; placements: Placement[]; lengthM: number } | null;
+          if (d && s.deployment.status === "DRAFT" && d.points?.length && d.placements?.length) {
+            pointsRef.current = d.points;
+            placementsRef.current = d.placements;
+            lengthRef.current = d.lengthM ?? 0;
+            setPlacements(d.placements);
+            setStats({ points: d.points.length, lengthM: d.lengthM ?? 0 });
+            setPhase("review");
+          }
+        } catch {
+          /* ignore a corrupt draft */
+        }
       })
       .catch((e) => live && setError(e instanceof AppApiError ? e.message : "Could not open this deployment link."));
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
   const takePhoto = async (agent: AirGent, file: File | undefined) => {
@@ -139,13 +166,14 @@ export function DeployPage() {
       pathGroup.current = buildPath(pointsRef.current, placementsRef.current, rt.floorY);
       rt.scene.add(pathGroup.current);
       setStats({ points: pointsRef.current.length, lengthM: lengthRef.current });
+      saveDraft();
     }
     if (t - lastInfo.current > 400) {
       lastInfo.current = t;
       const s = rt.status;
-      setArInfo({ tracking: s.tracking, frames: s.frames, space: s.space, error: s.error });
+      setArInfo({ tracking: s.tracking, frames: s.frames, trackedFrames: s.trackedFrames, seconds: (performance.now() - s.startedAt) / 1000, space: s.space, error: s.error });
     }
-  }, []);
+  }, [saveDraft]);
 
   const resetDrawing = () => {
     pointsRef.current = [];
@@ -154,6 +182,7 @@ export function DeployPage() {
     agentObjs.current = [];
     pathGroup.current = null;
     stopRequested.current = false;
+    clearDraft();
     setArInfo(null);
     setPlacements([]);
     setStats({ points: 0, lengthM: 0 });
@@ -212,8 +241,11 @@ export function DeployPage() {
     recRef.current = "idle";
     setRec("idle");
     setStats({ points: pointsRef.current.length, lengthM: lengthRef.current });
-    if (rtRef.current) rtRef.current.end();
-    else setPhase("review");
+    saveDraft();
+    // Show Review first, then close the camera, so the app never lands back on setup.
+    setPhase("review");
+    const rt = rtRef.current;
+    if (rt) setTimeout(() => rt.end(), 50);
   };
   const nextAgent = AGENTS.find((a) => !placements.some((p) => p.agent === a)) ?? null;
   const placeNext = () => {
@@ -262,6 +294,7 @@ export function DeployPage() {
     setNotice(null);
     try {
       await api.deploy({ path: pointsRef.current, agents: placements.map((p) => ({ agent: p.agent, pointIndex: p.pointIndex })), destinationName: destination || null, gps });
+      clearDraft();
       setPhase("done");
     } catch (e) {
       setNotice(e instanceof AppApiError ? e.message : "Could not deploy. Try again.");
@@ -282,12 +315,25 @@ export function DeployPage() {
             <p className="text-xs font-bold uppercase tracking-wide">{rec === "recording" ? "● Drawing" : rec === "paused" ? "Paused" : "Ready"}{simulate && " · SIMULATION"}</p>
             <p className="text-sm">{stats.lengthM.toFixed(1)} m · {placements.length}/5 agents</p>
             {arInfo && !arInfo.tracking && <p className="mt-1 text-xs font-semibold text-amber-300">Finding the floor… move the phone slowly side to side</p>}
-            {arInfo && <p className="mt-1 text-[10px] text-pure-white/60">AR {arInfo.tracking ? "tracking" : "not tracking"} · {arInfo.frames} frames · {arInfo.space}{arInfo.error ? ` · ${arInfo.error}` : ""}</p>}
+            {arInfo && <p className="mt-1 text-[10px] text-pure-white/60">AR {arInfo.tracking ? "tracking" : "not tracking"} · {arInfo.trackedFrames}/{arInfo.frames} tracked · {arInfo.space}{installed ? " · app" : " · tab"}{arInfo.error ? ` · ${arInfo.error}` : ""}</p>}
           </div>
           <button onClick={stop} className="rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">Exit</button>
         </div>
-        {rec === "idle" && (
-          <p className="mx-auto max-w-xs rounded-2xl bg-black/55 p-3 text-center text-sm">Stand where you took ARRIVA's photo, facing the same way. Press Start, then walk the path slowly.</p>
+        {arInfo && arInfo.trackedFrames === 0 && arInfo.seconds > 6 ? (
+          <div className="mx-auto max-w-sm rounded-2xl bg-black/80 p-4 text-sm">
+            <p className="font-bold text-amber-300">The camera picture isn't reaching CLINOVA</p>
+            <p className="mt-1 text-xs text-pure-white/80">Chrome started AR but ARCore sends no camera image, so nothing can be tracked. This is a phone setting, not your path.</p>
+            <ol className="mt-2 list-decimal space-y-1 pl-4 text-xs">
+              {installed && <li>You're in the installed app. AR works best in a normal Chrome tab: <a className="font-semibold underline" href={openInChromeHref()}>open in Chrome</a>.</li>}
+              <li>Close other apps that use the camera (camera app, WhatsApp/Meet calls).</li>
+              <li>Settings → Apps → Google Play Services for AR → Permissions → Camera: Allow; Storage/Battery: no restrictions.</li>
+              <li>Chrome → ⋮ → Settings → Site settings → Camera and AR: allow this site.</li>
+              <li>Test the phone here: <a className="font-semibold underline" href="/app/ar-test">CLINOVA AR test</a>.</li>
+            </ol>
+            <p className="mt-2 text-[11px] text-pure-white/60">Your progress is saved. Press Stop to go to Review.</p>
+          </div>
+        ) : (
+          rec === "idle" && <p className="mx-auto max-w-xs rounded-2xl bg-black/55 p-3 text-center text-sm">Stand where you took ARRIVA's photo, facing the same way. Wait for "tracking", press Start, then walk the path slowly.</p>
         )}
         <div className="space-y-3">
           {rec !== "idle" && nextAgent && (
@@ -393,6 +439,11 @@ export function DeployPage() {
 
       <Section n={4} title="Draw the path in the camera">
         {arOk === false && !simulate && <p className="mb-2 rounded-xl bg-bright-red/15 p-3 text-xs">AR isn't available here. Use Chrome on an Android phone with Google Play Services for AR.</p>}
+        {installed && !simulate && (
+          <p className="mb-2 rounded-xl bg-amber-500/20 p-3 text-xs">
+            You're in the installed app. On some phones the AR camera stays black here. <a className="font-semibold underline" href={openInChromeHref()}>Open this page in Chrome</a> for the camera step.
+          </p>
+        )}
         <button disabled={!ready || (arOk === false && !simulate)} onClick={openCamera} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-pure-white py-4 text-sm font-semibold text-midnight-navy disabled:opacity-40">
           <Camera size={18} /> Open camera
         </button>

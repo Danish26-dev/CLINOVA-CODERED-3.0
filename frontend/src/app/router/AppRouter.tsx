@@ -46,6 +46,7 @@ import { PatientNavigatePage } from "../../features/patients/PatientNavigatePage
 import { AppHomePage } from "../../features/airgent-app/AppHomePage";
 import { DeployPage } from "../../features/airgent-app/DeployPage";
 import { VisitPage } from "../../features/airgent-app/VisitPage";
+import { ArTestPage } from "../../features/airgent-app/ArTestPage";
 import { DeployAirgentsPage } from "../../features/command/DeployAirgentsPage";
 import { ArDiagnosticsPage } from "../../features/spatial-studio/ArDiagnosticsPage";
 
@@ -130,6 +131,7 @@ export function AppRouter() {
         {/* ---- CLINOVA AirGent PWA (installable, scope /app/) ---- */}
         <Route path="/app" element={<AppHomePage />} />
         <Route path="/app/deploy/:token" element={<DeployPage />} />
+        <Route path="/app/ar-test" element={<ArTestPage />} />
         <Route path="/app/visit/:hospitalId" element={<VisitPage />} />
         {/* ---- patient on-site navigation (not role-gated: opened via the link reception issues) ---- */}
         <Route path="/patient/navigate/:token" element={<PatientNavigatePage />} />

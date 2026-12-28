@@ -46,6 +46,7 @@ export function AppHomePage() {
         {error && <p className="mt-2 text-xs text-bright-red">{error}</p>}
       </div>
       <p className="mt-6 text-center text-[11px] text-pure-white/50">Tip: in Chrome, use "Add to Home screen" to install CLINOVA.</p>
+      <button onClick={() => navigate("/app/ar-test")} className="mt-2 w-full text-center text-[11px] text-pure-white/50 underline">Camera not working? Run the AR test</button>
     </Shell>
   );
 }

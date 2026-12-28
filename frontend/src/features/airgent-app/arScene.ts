@@ -30,6 +30,9 @@ export interface ArRuntime {
 
 export interface ArStatus {
   frames: number;
+  /** Frames where ARCore had a pose. 0 after many frames = ARCore gets no camera picture. */
+  trackedFrames: number;
+  startedAt: number;
   /** True when ARCore knows where the phone is (camera image and pose available). */
   tracking: boolean;
   space: "local-floor" | "local";
@@ -116,7 +119,7 @@ export async function startAr(opts: {
   // Without local-floor the origin is at head height: assume a phone held at ~1.4 m.
   const floorY = floorOk ? 0 : -1.4;
   const camPos = new THREE.Vector3();
-  const status: ArStatus = { frames: 0, tracking: false, space: floorOk ? "local-floor" : "local", overlay: hasOverlay, error: null };
+  const status: ArStatus = { frames: 0, trackedFrames: 0, startedAt: performance.now(), tracking: false, space: floorOk ? "local-floor" : "local", overlay: hasOverlay, error: null };
 
   const rt: ArRuntime = {
     scene,
@@ -133,6 +136,7 @@ export async function startAr(opts: {
     status.frames++;
     const space = renderer.xr.getReferenceSpace();
     status.tracking = !!(frame && space && frame.getViewerPose(space));
+    if (status.tracking) status.trackedFrames++;
     renderer.xr.getCamera().getWorldPosition(camPos);
     // App code must never stop a frame from being drawn: a frame that isn't
     // submitted shows as a black camera on Android.
