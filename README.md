@@ -1,305 +1,183 @@
 # CLINOVA
 
-**Voice-first autonomous hospital operations — CODE RED '26, Cassette Labs
+**Voice-first autonomous hospital receptionist — CODE RED '26, Cassette Labs
 track, PS 01.**
 
-A patient calls once. CLINOVA Reception (Vapi + Twilio) answers, and this
-repository's backend turns that real call into a live, persisted record on
-the CLINOVA Command dashboard — in real time, surviving a page refresh.
+A patient calls the hospital. CLINOVA Reception (Vapi + Twilio) answers,
+books or reschedules appointments through real hospital tools, keeps the
+patient's journey in Firestore, escalates urgent calls to staff, and streams
+the whole conversation live to the CLINOVA Command dashboard.
 
-> **Evaluator quick links:** [Architecture](#architecture) ·
-> [Call lifecycle](#call-lifecycle) ·
-> [What's real vs. simulated](#whats-real-vs-simulated) ·
-> [Round 2 summary](#round-2--what-was-built) ·
-> [Round 3 plan](#round-3--whats-next) ·
-> [Run it locally](#running-locally) ·
-> [Docker](#docker) · [Deployment](#deployment) ·
-> [Full docs](#documentation)
+> **Evaluator quick links:** [Repository layout](#repository-layout) ·
+> [Architecture](#architecture) · [What's real](#whats-real-and-whats-not) ·
+> [Verification](#verification) · [Run locally](#running-locally) ·
+> [Deploy](#deployment) · [Connect Vapi](#connecting-the-existing-vapi-assistant) ·
+> [Docs](#documentation)
 
 ---
 
-## What this is
+## Repository layout
 
-CLINOVA is a hospital-operations product concept: a voice-first reception
-agent plus five specialised "AirGents" (ARRIVA, NAVIX, CONSULTA, SERVIX,
-CONTINUA) that coordinate a patient's journey from the first phone call
-through arrival, consultation, diagnostics, and follow-up.
+```
+CLINOVA/
+├── frontend/          React + TypeScript (Vite) — landing page, onboarding,
+│   │                  CLINOVA Command dashboard, patient app, Spatial Studio
+│   └── src/
+│       ├── features/command/LiveOperationsPanel.tsx   live calls, transcript, tools, journey, escalations
+│       ├── store/useLiveCallStore.ts                  Socket.IO + REST resync state
+│       └── services/callsApi.ts, realtimeClient.ts     backend clients
+├── backend/           Node.js + TypeScript (Express + Socket.IO)
+│   ├── src/routes/        vapiWebhook.ts (events + tool calls), calls.ts (REST), health.ts
+│   ├── src/services/      tools.ts, guard.ts, vertexAi.ts, postCall.ts,
+│   │                      firestore.ts (calls), domainStore.ts (patients, appointments, …)
+│   ├── src/types/         Vapi payloads, call and domain models
+│   ├── scripts/           e2e/lifecycle/socket/grounding tests, configure-vapi.mjs
+│   └── firestore.indexes.json
+├── docs/              architecture, Vapi integration, deployment, security, runbooks
+├── diagrams/          Mermaid sources
+├── Dockerfile         builds frontend/ and backend/ into one Cloud Run image
+└── docker-compose.yml local container run
+```
 
-This repository contains:
-
-1. A full **React + TypeScript frontend** (Vite) — the landing page,
-   hospital onboarding flow, CLINOVA Command operational dashboard, a
-   patient-facing app, and a Spatial Studio for mapping hospital floor
-   plans. Most of this is a **frontend-only demonstration**, backed by
-   `localStorage`, exactly as built for Round 1.
-2. A **minimal Express + Socket.IO backend** (`server/`), added for Round 2,
-   whose only job is to receive real **Vapi** webhook events for the
-   existing **CLINOVA Reception** assistant and imported **Twilio** number,
-   persist them to **Firestore**, and broadcast them to the dashboard in
-   real time.
-
-The backend was scoped deliberately narrowly: connect one real,
-demonstrable flow end to end, rather than rebuild a hospital management
-system. See [What's real vs. simulated](#whats-real-vs-simulated) below for
-an honest accounting of what is live versus what remains a frontend demo.
+The repository contains code and technical docs only — presentations and
+media are kept elsewhere and are git-ignored.
 
 ## Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Caller["Patient"]
-        Phone["Real phone call"]
+    Phone["Patient phone call"] --> Twilio["Twilio number"] --> Vapi["Vapi — CLINOVA Reception<br/>(speech, voice, dialogue)"]
+
+    subgraph CloudRun["Google Cloud Run — service: clinova"]
+        Webhook["POST /api/vapi/webhook<br/>server events + tool calls"]
+        Tools["Hospital tools<br/>(Zod-validated, idempotent)"]
+        Guard["CLINOVA Guard<br/>(deterministic safety rules)"]
+        Post["Post-call intelligence<br/>(async)"]
+        API["REST API + Socket.IO<br/>(hospital rooms)"]
+        Static["Built frontend"]
+        Webhook --> Tools
+        Webhook --> Guard
+        Webhook --> Post
     end
 
-    subgraph Telephony["Telephony + Voice AI (reused, not rebuilt)"]
-        Twilio["Twilio imported number"]
-        Vapi["Vapi - CLINOVA Reception assistant"]
-    end
-
-    subgraph CloudRun["Google Cloud Run - single service: clinova"]
-        direction TB
-        Express["Express app\n(serves built frontend + REST API)"]
-        Webhook["POST /api/vapi/webhook\nBearer-token authenticated"]
-        Socket["Socket.IO server\n(same HTTP server)"]
-        Express --- Webhook
-        Express --- Socket
-    end
-
-    subgraph GCP["Other GCP services"]
-        Firestore[("Firestore\nclinova_call_sessions\nclinova_call_events")]
-        SecretMgr["Secret Manager\nclinova-vapi-webhook-token"]
-        ArtifactReg["Artifact Registry\nclinova-images"]
-    end
-
-    subgraph Browser["CLINOVA Command - evaluator's browser"]
-        Dashboard["Call Centre dashboard\n(Live Calls panel)"]
-    end
-
-    Phone --> Twilio --> Vapi
-    Vapi -- "server webhook events" --> Webhook
-    Webhook -- "idempotent upsert" --> Firestore
-    Webhook -- "broadcast" --> Socket
-    Socket -- "WebSocket events" --> Dashboard
-    Dashboard -- "REST recovery on\nload + reconnect" --> Express
-    Express -- "read" --> Firestore
-    CloudRun -. "reads at deploy/startup" .-> SecretMgr
-    ArtifactReg -. "image pulled by Cloud Run" .-> CloudRun
+    Vapi -- "status / transcript / tool-calls / end-of-call-report" --> Webhook
+    Tools -- "results" --> Vapi
+    Tools & Guard & Post & Webhook --> Firestore[("Firestore<br/>calls · transcripts · patients · appointments<br/>journeys · escalations · knowledge · audit")]
+    Tools -- "grounded answers" --> Vertex["Vertex AI<br/>gemini-3.8-flash"]
+    Post -- "structured extraction" --> Vertex
+    API --> Dashboard["CLINOVA Command<br/>(browser)"]
+    Firestore --> API
 ```
 
-The frontend and backend are deployed as **one Cloud Run service** — the
-same Express process serves the built frontend's static files (with an SPA
-fallback so client-side routes survive a refresh), the REST API, the Vapi
-webhook, and the Socket.IO server.
+Vapi owns the real-time voice turn. Vertex AI is called only for grounded
+hospital-knowledge answers (inside a tool call) and for post-call analysis —
+never for audio. Detailed diagrams: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md),
+[`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md).
 
-### Call lifecycle
-
-```mermaid
-sequenceDiagram
-    participant P as Patient (phone)
-    participant V as Vapi (CLINOVA Reception)
-    participant B as CLINOVA Backend (Cloud Run)
-    participant F as Firestore
-    participant D as CLINOVA Command (browser)
-
-    P->>V: Calls, via Twilio
-    V->>B: status-update: ringing
-    B->>F: upsertCallSession (idempotent)
-    B-->>D: clinova:call:incoming
-    V->>B: status-update: in-progress
-    B-->>D: clinova:call:active
-    loop conversation
-        V->>B: transcript (partial/final, deduplicated)
-        B-->>D: clinova:transcript:updated
-    end
-    V->>B: status-update: ended
-    B->>F: status = completed (terminal-protected)
-    B-->>D: clinova:call:completed
-    V->>B: end-of-call-report (enriches same session)
-    D->>B: GET /api/calls (on load/reconnect)
-    Note over D: Survives a refresh - Firestore is the source of truth.
-```
-
-Full diagrams (including the state machine for call status transitions):
-[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and
-[`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md). Mermaid source files
-for both diagrams above:
-[`diagrams/architecture.mmd`](./diagrams/architecture.mmd),
-[`diagrams/call-lifecycle.mmd`](./diagrams/call-lifecycle.mmd). GitHub
-renders the `mermaid` code blocks above automatically; the raw `.mmd`
-files can also be rendered at [mermaid.live](https://mermaid.live).
-
-## What's real vs. simulated
+## What's real and what's not
 
 | Area | Status |
 |---|---|
-| Vapi webhook → Firestore → Socket.IO → CLINOVA Command "Live Calls" panel | **Real**, once the existing Vapi assistant's Server URL is pointed at this backend (see [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md)). Verified against automated webhook/lifecycle/Socket.IO tests; see [`docs/ROUND2_DEMO_RUNBOOK.md`](./docs/ROUND2_DEMO_RUNBOOK.md) for the real-phone-call checklist. |
-| Call Centre **Simulator** panel | Frontend-only, explicitly labelled `SIMULATOR`, unchanged from Round 1. Never mixed with real call data in the UI. |
-| Hospital onboarding, AirGent deployment config, Spatial Studio, patient app | Frontend-only demo, `localStorage`-backed. Not connected to any backend. |
-| Mobile spatial mapping page (`/spatial-map/:token`) | Exists and works as a manual-waypoint + camera-preview page, but nothing currently generates a link/QR code to it from the desktop Spatial Studio. Not a working "AR Pathway Studio" yet — a known, documented gap. |
-| AirGent department/zone assignment UI | The data model supports it (`assignedDepartmentIds`, `assignedZoneIds`); no UI exists yet to set it during onboarding. |
+| Vapi webhook → Firestore → Socket.IO → CLINOVA Command live panel | **Implemented and tested** with Vapi-format payloads against the deployed service. |
+| Hospital tools (lookup, availability, booking, rescheduling, department info, escalation) | **Implemented and tested** against real Firestore. They become callable by the assistant once it is connected ([below](#connecting-the-existing-vapi-assistant)). |
+| Vertex AI grounded answers and post-call summaries | **Implemented and tested** with real `gemini-3.8-flash` requests from Cloud Run. |
+| CLINOVA Guard emergency escalation + staff acknowledge/resolve | **Implemented and tested.** |
+| A real phone call through Twilio → Vapi → this backend | **Pending.** Needs the one-time assistant configuration (Vapi API key or dashboard access), then a dialled call. |
+| Multilingual (English / Hindi / Kannada) | Depends on the existing assistant's transcriber/voice settings, which this repo does not change. **Not verified** on a real call yet. Guard includes common Hindi transliterations. |
+| Queue status | No live queue feed exists; the tool says so instead of inventing data. |
+| Appointment availability | Comes from the hospital's configured slot template in Firestore plus existing bookings. There is no doctor roster or external hospital system integration. |
+| Simulator panel, onboarding, AirGent config, Spatial Studio, patient app | Frontend demonstration, `localStorage`-backed, unchanged. The simulator is labelled `SIMULATOR` and never mixed with live calls. |
 
-## Round 2 — what was built
+## Verification
 
-Round 1 delivered the full frontend-only prototype. Round 2's scope was
-deliberately narrow: take one real, demonstrable flow — a phone call
-through the existing Vapi/Twilio setup — and make it actually work end to
-end, with real persistence and real-time delivery, instead of adding more
-frontend surface area.
+Run against the deployed Cloud Run service (commands in
+[`docs/DOCKER.md`](./docs/DOCKER.md) and the script headers):
 
-- A minimal Express + Socket.IO backend receiving real Vapi webhook events.
-- Idempotent, out-of-order-protected Firestore persistence (full state
-  machine: [`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md)).
-- Real-time delivery to a new "Live Calls" panel in CLINOVA Command,
-  explicitly separate from the existing simulator.
-- Dockerized and deployed to Cloud Run with least-privilege IAM.
+| Check | Result |
+|---|---|
+| `backend/scripts/receptionist-e2e-test.mjs` — new-patient booking, returning-patient reschedule, Guard escalation, acknowledge/resolve, idempotent retries, double-booking refusal, Zod validation, masked numbers, hospital isolation, Vertex AI summary | 30/30 pass |
+| `backend/scripts/vertex-grounding-test.mjs` — cited answer from approved documents; no invented doctor availability | 4/4 pass |
+| `backend/scripts/full-lifecycle-test.mjs` — Round 2 lifecycle and out-of-order protection | 8/8 pass |
+| `backend/scripts/prod-socket-test.mjs` — live event over a real WebSocket | pass |
+| Frontend build, backend typecheck, Cloud Build image, `/api/health`, `/api/ready` (real Firestore read) | pass |
 
-Full write-up, including exactly what was verified and how:
-[`docs/ROUND2_SUMMARY.md`](./docs/ROUND2_SUMMARY.md).
-
-## Round 3 — what's next
-
-In priority order: complete the real-phone-call verification (the one
-remaining step that needs a human to configure Vapi's dashboard and dial
-the number), then photo-based AirGent deployment, then the AR Pathway
-Studio (QR/link generation + WebXR support for the existing mobile mapping
-page), then multi-instance realtime if usage ever requires it. Full
-reasoning and complexity notes for each: [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md).
-
-## Tech stack
-
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Framer Motion,
-  React Three Fiber / three.js (the hero's sculptural AirGent Ensemble and
-  the Spatial Studio's 3D Journey Atlas), React Router, Zustand,
-  socket.io-client.
-- **Backend:** Node.js, TypeScript, Express, Socket.IO,
-  `@google-cloud/firestore`.
-- **Infrastructure:** Docker (multi-stage build), Google Cloud Run,
-  Firestore (Native mode), Secret Manager, Artifact Registry.
+These tests send the same JSON that Vapi sends. They do not replace a real
+phone call.
 
 ## Running locally
 
-### Frontend only (no backend, matches how Round 1 worked)
-
 ```bash
-npm install
-npm run dev
+# Backend (terminal 1)
+cd backend
+npm ci
+cp ../.env.example ../.env        # edit values; never commit .env
+gcloud auth application-default login   # Firestore + Vertex AI via ADC
+npm run build && npm start        # or: npm run dev
+
+# Frontend (terminal 2)
+cd frontend
+npm ci
+VITE_BACKEND_URL=http://localhost:8080 npm run dev   # http://localhost:5173
 ```
 
-Opens on `http://localhost:5173`. Everything except the "Live Calls" panel
-in Call Centre works exactly as before — it's all `localStorage`-backed.
-
-### Full stack (frontend + backend + Firestore)
-
-```bash
-# 1. Backend
-cd server
-npm install
-cp ../.env.example ../.env   # then edit .env — see below
-npm run build
-npm start                    # or: npm run dev (tsx watch)
-
-# 2. Frontend, in a second terminal
-cd ..
-npm install
-npm run dev
-```
-
-Required environment variables (see [`.env.example`](./.env.example) for
-the full annotated list):
-
-- `VAPI_WEBHOOK_BEARER_TOKEN` — any value for local testing; a real
-  high-entropy secret in production (via Secret Manager — see
-  [`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md)).
-- Firestore access — locally, run `gcloud auth application-default login`
-  once, or set `GOOGLE_APPLICATION_CREDENTIALS` to a local service-account
-  key file (never commit that file). Without it, `/api/ready` reports
-  `firestore: unavailable` and the webhook still accepts requests but can't
-  persist anything — this is a visible, logged state, not a silent
-  fallback.
+Without Google credentials, `/api/ready` reports `firestore: unavailable`
+and the webhook refuses to fake persistence. Without Vertex AI variables,
+grounded answers fall back to quoting the approved documents verbatim and
+post-call summaries are marked `failed` (retry with
+`POST /api/calls/:callId/summary/retry`).
 
 ## Docker
 
 ```bash
-npm run docker:build   # docker build -t clinova:local .
-npm run docker:run      # docker run --rm -p 8080:8080 --env-file .env clinova:local
-npm run docker:test     # node server/scripts/smoke-test.mjs, against the running container
+docker build -t clinova:local .
+docker run --rm -p 8080:8080 --env-file .env clinova:local
+node backend/scripts/smoke-test.mjs
 ```
 
-Full details, including how to give the container Firestore access
-locally: [`docs/DOCKER.md`](./docs/DOCKER.md).
+See [`docs/DOCKER.md`](./docs/DOCKER.md).
 
 ## Deployment
 
-Deployed as a single Cloud Run service. Full step-by-step commands (APIs to
-enable, Firestore setup, Artifact Registry, Secret Manager, the runtime
-service account, and the `gcloud run deploy` invocation) are in
-[`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md). No real GCP project ID
-or live service URL is committed to this repository — retrieve your own
-deployed URL with:
+One Cloud Run service serves the frontend, REST API, webhook and Socket.IO.
+Firestore and Vertex AI use the runtime service account (no key files);
+the webhook token comes from Secret Manager. Full commands, IAM roles and
+the composite indexes: [`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md).
 
 ```bash
-gcloud run services describe clinova --region=<your-region> --format="value(status.url)"
+gcloud run services describe clinova --region=<region> --format="value(status.url)"
 ```
 
 ## Connecting the existing Vapi assistant
 
-This repository **reuses** the existing CLINOVA Reception assistant and
-imported Twilio number — it does not create a new assistant, buy a new
-number, or change the voice/model/transcriber configuration. Only the
-assistant's **Server URL** and its Bearer Token credential point at this
-backend. Full steps: [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md).
+The repo reuses the existing CLINOVA Reception assistant and Twilio number.
+Only its server URL, server messages and tool list change;
+`backend/scripts/configure-vapi.mjs` does this (dry run by default) while
+leaving voice, model, transcriber and language untouched. Steps and the
+tool reference: [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md).
 
 ## Documentation
 
 | Doc | Covers |
 |---|---|
-| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System design, component responsibilities, data model, embedded architecture/sequence diagrams, what's real vs. simulated. |
-| [`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md) | The call-session status state diagram and the reliability rules (idempotency, out-of-order protection) behind it. |
-| [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md) | Webhook endpoint, Vapi dashboard setup, events handled, security, troubleshooting. |
-| [`docs/DOCKER.md`](./docs/DOCKER.md) | Build, run, and verify the container locally. |
-| [`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md) | Full `gcloud` deployment walkthrough, IAM, cost notes. |
-| [`docs/ROUND2_DEMO_RUNBOOK.md`](./docs/ROUND2_DEMO_RUNBOOK.md) | The exact checklist for a live demo, including the real-phone-call test. |
-| [`docs/ROUND2_SUMMARY.md`](./docs/ROUND2_SUMMARY.md) | What was actually built and verified in Round 2, with evidence. |
-| [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md) | What's planned next, in priority order, with real complexity notes. |
-
-## Project structure
-
-```
-CLINOVA_LANDING/
-├── src/                      # Frontend (React + TypeScript)
-│   ├── app/                  # Router, layouts, route protection
-│   ├── components/           # Landing page sections, 3D scenes, shared UI
-│   ├── features/             # Page-level feature modules (onboarding, Command, patient app, ...)
-│   ├── store/                # Zustand stores (app state, simulator, live calls, spatial, onboarding)
-│   ├── services/             # localStorage persistence, REST client, Socket.IO client
-│   ├── models/                # Shared TypeScript data model
-│   ├── data/demo/             # Fictional seed data
-│   └── lib/                   # Brand tokens and static content
-├── server/                    # Backend (Node.js + TypeScript + Express)
-│   ├── src/routes/            # Vapi webhook, REST API, health/readiness
-│   ├── src/services/          # Firestore, Socket.IO broadcast, hospital resolution
-│   ├── src/types/             # Vapi payload types, internal call-session model
-│   └── scripts/               # Smoke/lifecycle/Socket.IO verification scripts
-├── docs/                       # Architecture, state machine, Vapi setup, Docker, GCP, demo runbook, Round 2/3 writeups
-├── diagrams/                   # Mermaid source for the diagrams embedded in README.md and docs/
-├── Dockerfile                  # Multi-stage build: frontend + backend → one runtime image
-└── docker-compose.yml           # Local development convenience
-```
+| [`docs/VAPI_INTEGRATION.md`](./docs/VAPI_INTEGRATION.md) | Endpoint, assistant setup, the eight tools, events, Guard, security, troubleshooting. |
+| [`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md) | APIs, Firestore + indexes, IAM, Secret Manager, Cloud Run deploy. |
+| [`docs/SECURITY.md`](./docs/SECURITY.md) | Trust boundaries, data handling, current gaps. |
+| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | System design and data model. |
+| [`docs/STATE_MACHINE.md`](./docs/STATE_MACHINE.md) | Call status transitions and reliability rules. |
+| [`docs/DOCKER.md`](./docs/DOCKER.md) | Local container build and tests. |
+| [`docs/ROUND2_DEMO_RUNBOOK.md`](./docs/ROUND2_DEMO_RUNBOOK.md) | Live demo checklist. |
+| [`docs/ROUND2_SUMMARY.md`](./docs/ROUND2_SUMMARY.md), [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md) | Earlier round write-ups. |
 
 ## Known limitations
 
-- Socket.IO realtime state is scoped to a single Cloud Run instance
-  (`--max-instances=1`) for this MVP — Firestore is the real source of
-  truth for history, but live broadcast delivery doesn't yet span multiple
-  instances. See [`docs/GCP_DEPLOYMENT.md`](./docs/GCP_DEPLOYMENT.md) for
-  the reasoning.
-- No backend tools are registered on the Vapi assistant; `tool-calls`
-  webhook events are intentionally not handled.
-- The AR Pathway Studio (QR/link generation from desktop to the mobile
-  mapping page, WebXR support) is not implemented — only the manual-waypoint
-  mobile mapping page itself exists.
-- Department/zone assignment during AirGent onboarding has no UI yet,
-  though the underlying data model supports it.
-
-See [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md) for how these are
-prioritised and what closing each one actually involves.
+- Socket.IO broadcast runs on a single Cloud Run instance
+  (`--max-instances=1`); Firestore remains the source of truth and the
+  dashboard resyncs over REST on every reconnect.
+- Dashboard REST endpoints are open unless `DASHBOARD_ACCESS_TOKEN` is set;
+  the frontend has no staff login that issues that token yet
+  ([`docs/SECURITY.md`](./docs/SECURITY.md)).
+- Knowledge retrieval passes all approved documents for the hospital to the
+  model; it is behind one function so it can be swapped for Vertex AI Search
+  or a vector index when the document set grows.
+- The AR Pathway Studio and AirGent zone assignment remain as described in
+  [`docs/ROUND3_PLAN.md`](./docs/ROUND3_PLAN.md).

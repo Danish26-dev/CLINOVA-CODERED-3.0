@@ -22,8 +22,21 @@ gcloud services enable \
   cloudbuild.googleapis.com \
   firestore.googleapis.com \
   secretmanager.googleapis.com \
+  aiplatform.googleapis.com \
   --project <PROJECT_ID>
 ```
+
+Before choosing `VERTEX_AI_MODEL`, confirm the model actually answers in
+your project and location (model availability differs by location):
+
+```bash
+cd backend && GOOGLE_CLOUD_PROJECT=<PROJECT_ID> GOOGLE_CLOUD_LOCATION=global \
+  node scripts/check-vertex-model.mjs gemini-3.8-flash
+```
+
+At the time of writing, `gemini-3.8-flash` answered from `global` and
+returned 404 from `asia-south1` and `us-central1`, so the service uses
+`GOOGLE_CLOUD_LOCATION=global` even though it runs in `asia-south1`.
 
 ## 2. Create a Firestore database (Native mode), if one doesn't exist
 
@@ -32,6 +45,24 @@ gcloud firestore databases list --project <PROJECT_ID>
 # if empty:
 gcloud firestore databases create --location=<REGION> --type=firestore-native --project <PROJECT_ID>
 ```
+
+### Composite indexes
+
+History, appointment, escalation and audit queries filter by `hospitalId`
+and sort, which needs the indexes in `backend/firestore.indexes.json`:
+
+```bash
+P=--project=<PROJECT_ID>
+gcloud firestore indexes composite create $P --collection-group=clinova_call_sessions --field-config="field-path=hospitalId,order=ascending" --field-config="field-path=updatedAt,order=descending" --async
+gcloud firestore indexes composite create $P --collection-group=appointments --field-config="field-path=hospitalId,order=ascending" --field-config="field-path=patientId,order=ascending" --field-config="field-path=status,order=ascending" --field-config="field-path=appointmentDate,order=descending" --async
+gcloud firestore indexes composite create $P --collection-group=escalations --field-config="field-path=hospitalId,order=ascending" --field-config="field-path=createdAt,order=descending" --async
+gcloud firestore indexes composite create $P --collection-group=audit_logs --field-config="field-path=hospitalId,order=ascending" --field-config="field-path=timestamp,order=descending" --async
+gcloud firestore indexes composite list $P   # wait until all are READY
+```
+
+The demo hospital document and its approved knowledge documents are
+created on first startup if they don't exist; existing documents are never
+overwritten.
 
 ## 3. Create the Artifact Registry repository
 
@@ -80,6 +111,11 @@ gcloud projects add-iam-policy-binding <PROJECT_ID> \
   --member="serviceAccount:clinova-run-sa@<PROJECT_ID>.iam.gserviceaccount.com" \
   --role="roles/datastore.user"
 
+# Vertex AI model requests only
+gcloud projects add-iam-policy-binding <PROJECT_ID> \
+  --member="serviceAccount:clinova-run-sa@<PROJECT_ID>.iam.gserviceaccount.com" \
+  --role="roles/aiplatform.user"
+
 # Access to exactly this one secret, not all of Secret Manager
 gcloud secrets add-iam-policy-binding clinova-vapi-webhook-token \
   --project <PROJECT_ID> \
@@ -88,8 +124,8 @@ gcloud secrets add-iam-policy-binding clinova-vapi-webhook-token \
 ```
 
 Deliberately **not** granted: Owner, Editor, or any broad project-level
-role. The runtime account can only read/write Firestore and read this one
-secret.
+role. The runtime account can only read/write Firestore, call Vertex AI
+models, and read this one secret.
 
 ## 6. Build and push the image via Cloud Build
 
@@ -118,11 +154,20 @@ gcloud run deploy clinova \
   --timeout=3600 \
   --cpu=1 \
   --memory=512Mi \
-  --set-env-vars="DEMO_HOSPITAL_ID=CLN-HOSP-0001" \
+  --no-cpu-throttling \
+  --set-env-vars="NODE_ENV=production,DEMO_HOSPITAL_ID=CLN-HOSP-0001,GOOGLE_CLOUD_PROJECT=<PROJECT_ID>,GOOGLE_CLOUD_LOCATION=global,GOOGLE_GENAI_USE_VERTEXAI=true,VERTEX_AI_MODEL=gemini-3.8-flash,FRONTEND_ORIGIN=<SERVICE_URL>" \
   --set-secrets="VAPI_WEBHOOK_BEARER_TOKEN=clinova-vapi-webhook-token:latest"
 ```
 
+For an existing service, use `--update-env-vars` / `--update-secrets`
+instead of `--set-*` so unrelated variables are kept.
+
 Notes on these flags:
+
+- **`--no-cpu-throttling`**: the webhook acknowledges `end-of-call-report`
+  immediately and then runs Vertex AI analysis in the background. Without
+  always-allocated CPU, Cloud Run throttles the instance after the response
+  and that background work stalls.
 
 - **`--max-instances=1`**: this MVP keeps Socket.IO state in a single
   instance's memory. Firestore is the real persistent source of truth, but

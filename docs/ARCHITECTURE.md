@@ -144,6 +144,21 @@ deduplication) that back it.
 | `backend/src/services/firestore.ts` | Idempotent call-session upserts, out-of-order protection, event-history recording. |
 | `backend/src/services/realtime.ts` | Typed Socket.IO broadcast helper. |
 | `backend/src/services/hospital.ts` | Resolves the hospital from Vapi's `assistantId`/`phoneNumberId` — never from caller-supplied input. Phone number masking. |
+| `backend/src/services/tools.ts` | The eight Vapi function tools (patient lookup, availability, booking, rescheduling, department info, queue, administrative status, staff escalation), Zod-validated, using trusted call context. |
+| `backend/src/services/domainStore.ts` | Firestore access for hospitals, patients, appointments (transactional booking), patient journeys, escalations, knowledge documents, tool-execution idempotency and audit logs. |
+| `backend/src/services/guard.ts` | CLINOVA Guard: deterministic emergency-language rules that raise one emergency escalation per call. |
+| `backend/src/services/vertexAi.ts` | Vertex AI (Google Gen AI SDK, Vertex mode): grounded answers from approved documents and Zod-validated call intelligence. |
+| `backend/src/services/postCall.ts` | Background post-call analysis after the end-of-call report is acknowledged; failure keeps the call record and marks the summary `failed`. |
+| `frontend/src/features/command/LiveOperationsPanel.tsx` | Live reception status, call detail with transcript and tool activity, journey stage, escalations with acknowledge/resolve, paginated history. |
+
+### Firestore collections
+
+`clinova_call_sessions`, `clinova_call_events`, `transcripts`, `hospitals`,
+`patients`, `appointments`, `patient_journeys`, `escalations`,
+`knowledge_documents`, `tool_executions`, `administrative_status`,
+`audit_logs`. Every document carries `hospitalId`, and every query filters on
+it. (The call collections keep their Round 2 names so existing data stays
+readable.)
 
 ## Data model
 
