@@ -20,7 +20,9 @@ export type ClinovaEventType =
   | "clinova:call:failed"
   | "clinova:escalation:created"
   | "clinova:escalation:updated"
-  | "clinova:journey:updated";
+  | "clinova:journey:updated"
+  | "clinova:navix:route"
+  | "clinova:spatial:event";
 
 export interface ClinovaEventEnvelope<TPayload = Record<string, unknown>> {
   eventId: string;

@@ -20,7 +20,7 @@ export function CommandSpatialPage() {
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold text-midnight-navy">Spatial Studio</h1>
+        <h1 className="text-2xl font-semibold text-midnight-navy">Spatial Atlas</h1>
         <DemoBadge />
       </div>
 

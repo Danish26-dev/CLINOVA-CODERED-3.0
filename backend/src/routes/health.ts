@@ -2,6 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import { z } from "zod";
 import { Firestore } from "@google-cloud/firestore";
 import { isVertexAiAvailable, answerFromHospitalKnowledge } from "../services/vertexAi.js";
+import { spatialHealth } from "../services/spatialClient.js";
 import { DEMO_HOSPITAL_ID } from "../services/hospital.js";
 
 export const healthRouter = Router();
@@ -26,6 +27,9 @@ healthRouter.get("/ready", async (_req: Request, res: Response) => {
     console.error("[ready] firestore probe failed:", err instanceof Error ? err.message : err);
   }
   const vertexAi = isVertexAiAvailable() ? "configured" : "not_configured";
+  // Spatial is optional for readiness: routing degrades to a staff escalation.
+  const spatial = await spatialHealth();
+  const spatialEvents = process.env.SPATIAL_WEBHOOK_SECRET ? "configured" : "not_configured";
   const ready = firestore === "connected";
   res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",
@@ -33,6 +37,8 @@ healthRouter.get("/ready", async (_req: Request, res: Response) => {
     vertexAi,
     vertexAiModel: process.env.VERTEX_AI_MODEL || "gemini-3.8-flash",
     vapiWebhookAuth: process.env.VAPI_WEBHOOK_BEARER_TOKEN ? "configured" : "missing",
+    spatialService: spatial,
+    spatialEvents,
     timestamp: new Date().toISOString(),
   });
 });
