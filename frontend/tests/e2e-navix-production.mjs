@@ -107,9 +107,13 @@ try {
   await click(page, "Submit for review");
   check("map submitted for review", await waitText(page, "Submitted for review."));
   await click(page, "Approve", "button", true);
-  check("map approved", await waitText(page, "Approved."));
+  check("map approved", await waitText(page, "Status: APPROVED"));
   await click(page, "Publish", "button", true);
-  check("map published (replacing the live version after confirmation)", await waitText(page, "Published. NAVIX will use this version."));
+  // Studio v1.1 asks in an accessible dialog before replacing the live version.
+  await sleep(500);
+  const confirmed = await click(page, "Replace live version", "[role=dialog] button");
+  check("publish asks for confirmation before replacing the live version", confirmed);
+  check("map published", await waitText(page, "Published. NAVIX will use this version."));
   await page.screenshot({ path: `${SHOTS}/navix-2-published.png` });
 
   // ---- route simulation ----
@@ -191,7 +195,9 @@ try {
 
   await cmd.reload({ waitUntil: "networkidle2" });
   check("journey shown in CLINOVA Command with CONSULTA active", await waitText(cmd, "Navix Demo"));
-  await cmd.screenshot({ path: `${SHOTS}/navix-6-command-journeys.png`, fullPage: true });
+  // Screenshots of a background tab can hang in headless Chrome.
+  await cmd.bringToFront();
+  await cmd.screenshot({ path: `${SHOTS}/navix-6-command-journeys.png` }).catch(() => console.log("(screenshot skipped)"));
   check("no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {
   await browser.close();

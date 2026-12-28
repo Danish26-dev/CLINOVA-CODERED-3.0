@@ -223,12 +223,12 @@ function JourneyCard({ j, onChange }: { j: StaffJourneyRow; onChange: () => void
             <CheckCircle2 size={12} className="mr-1 inline" /> Confirm reached {nav.destinationName}
           </button>
         )}
-        {arrival === "CONFIRMED" && nav?.status !== "ROUTED" && j.activeAgent !== "CONTINUA" && (
+        {arrival === "CONFIRMED" && nav?.status !== "ROUTED" && j.activeAgent !== "CONTINUA" && j.currentStage !== "follow-up" && (
           <button disabled={busy} onClick={() => act(() => staffJourneyApi.handOff(j.patientId, "SERVIX"))} className="rounded-lg border border-cobalt-blue px-3 py-1.5 text-xs font-semibold text-cobalt-blue disabled:opacity-50">
             Hand off to SERVIX (Diagnostics)
           </button>
         )}
-        {arrival === "CONFIRMED" && nav?.status !== "ROUTED" && (
+        {arrival === "CONFIRMED" && nav?.status !== "ROUTED" && j.currentStage !== "follow-up" && j.currentStage !== "billing" && (
           <button disabled={busy} onClick={() => act(() => staffJourneyApi.handOff(j.patientId, "CONTINUA", "Billing"))} className="rounded-lg border border-cobalt-blue px-3 py-1.5 text-xs font-semibold text-cobalt-blue disabled:opacity-50">
             Hand off to CONTINUA (Billing)
           </button>
