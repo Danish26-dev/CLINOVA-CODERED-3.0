@@ -262,8 +262,9 @@ function CallDetail({
           </div>
         </div>
 
-        <div className="mt-4 grid gap-2 text-xs sm:grid-cols-3">
+        <div className="mt-4 grid gap-2 text-xs sm:grid-cols-4">
           <Field label="Intent" value={session.currentIntent ?? intel?.patientIntent ?? (live ? "Listening…" : "—")} />
+          <Field label="Language" value={session.language ? session.language.toUpperCase() : live ? "Detecting…" : "—"} />
           <Field label="Patient" value={session.patientId ? `Verified · ${session.patientId.slice(-6)}` : "Not identified"} />
           <Field label="Escalation" value={session.escalationStatus && session.escalationStatus !== "none" ? session.escalationStatus.toUpperCase() : "None"} alert={session.escalationStatus === "open"} />
         </div>

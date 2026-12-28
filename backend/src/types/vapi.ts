@@ -79,6 +79,15 @@ export interface VapiMessage {
   // tool-calls
   toolCallList?: VapiToolCall[];
 
+  // provider.failed
+  component?: string;
+  fallback?: unknown;
+
+  // final caller transcripts: languages reported by the transcriber
+  detectedLanguages?: string[];
+  // language-change-detected
+  language?: string;
+
   // provider failure (surfaces via status-update with status "failed", or a
   // dedicated message depending on Vapi account config — handled defensively)
   error?: unknown;

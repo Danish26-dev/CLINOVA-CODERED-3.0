@@ -343,7 +343,10 @@ async function escalateToStaff(ctx: ToolContext, raw: unknown): Promise<ToolOutc
     summary: escalation.summary,
   });
   const hospital = await getHospital(ctx.hospitalId);
-  const contactLine = hospital?.escalationContact ? ` If it's urgent, you can also reach the hospital directly at ${hospital.escalationContact}.` : "";
+  // The hospital record may predate the configured contact (seed data is
+  // never overwritten), so the deployment's verified contact is a fallback.
+  const contact = hospital?.escalationContact || process.env.HOSPITAL_ESCALATION_CONTACT || null;
+  const contactLine = contact ? ` If it's urgent, you can also reach the hospital directly at ${contact}.` : "";
   return {
     ok: true,
     patientId: patient?.patientId ?? null,
