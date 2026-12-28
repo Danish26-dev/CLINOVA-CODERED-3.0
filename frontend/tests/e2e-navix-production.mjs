@@ -27,7 +27,9 @@ const text = (page) => page.evaluate(() => document.body.innerText);
 const waitText = (page, t, timeout = 15000) => page.waitForFunction((s) => document.body.innerText.toLowerCase().includes(s.toLowerCase()), { timeout, polling: 250 }, t).then(() => true, () => false);
 async function click(page, label, sel = "button", exact = false) {
   return page.evaluate((label, sel, exact) => {
-    const el = [...document.querySelectorAll(sel)].find((e) => (exact ? e.textContent.trim() === label : e.textContent.includes(label)) && !e.disabled);
+    // Case-insensitive: several labels are lower-case in markup and capitalised by CSS.
+    const norm = (s) => s.trim().toLowerCase();
+    const el = [...document.querySelectorAll(sel)].find((e) => (exact ? norm(e.textContent) === norm(label) : norm(e.textContent).includes(norm(label))) && !e.disabled);
     if (el) el.click();
     return !!el;
   }, label, sel, exact);
@@ -170,7 +172,7 @@ try {
   check("geofence shown as near, not arrived", await waitText(phone, "You're near the hospital"));
   await click(phone, "Scan entrance QR");
   await sleep(500);
-  await typeInto(phone, "cla_â€¦ or clinova://anchor/â€¦", QR["G-ENTRANCE"].payload.replace("clinova://anchor/", ""));
+  await typeInto(phone, "cla_… or clinova://anchor/…", QR["G-ENTRANCE"].payload.replace("clinova://anchor/", ""));
   await click(phone, "Use", "button", true);
   check("arrival confirmed by entrance code: route to Orthopaedics shown", await waitText(phone, "Route to"));
   const before = await text(phone);
@@ -182,7 +184,7 @@ try {
   check("wheelchair toggle recalculates via the elevator", /elevator/i.test(wc) && !/take the stairs/i.test(wc));
   await click(phone, "I've arrived");
   await sleep(500);
-  await typeInto(phone, "cla_â€¦ or clinova://anchor/â€¦", QR["F-ORTHO"].payload);
+  await typeInto(phone, "cla_… or clinova://anchor/…", QR["F-ORTHO"].payload);
   await click(phone, "Use", "button", true);
   check("destination reached: CONSULTA takes over", await waitText(phone, "CONSULTA has you"));
   await phone.screenshot({ path: `${SHOTS}/navix-5-patient-reached.png`, fullPage: true });

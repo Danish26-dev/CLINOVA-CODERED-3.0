@@ -67,7 +67,7 @@ export function PatientNavigatePage() {
   const onCode = (raw: string) => {
     const mode = scan;
     setScan(null);
-    // The scanner also accepts the short code printed under the QR (cla_…).
+    // The scanner also accepts the short code printed under the QR (cla_�).
     const code = raw.trim();
     const payload = code.startsWith("clinova://anchor/") ? code : `clinova://anchor/${code}`;
     if (mode === "arrive") run(() => api.arrive(payload));
@@ -84,7 +84,7 @@ export function PatientNavigatePage() {
   if (!journey) {
     return (
       <Shell>
-        <p className="text-sm text-secondary-text">Loading your visitâ€¦</p>
+        <p className="text-sm text-secondary-text">Loading your visit…</p>
       </Shell>
     );
   }
@@ -98,7 +98,7 @@ export function PatientNavigatePage() {
       <p className="text-lg font-semibold text-midnight-navy">{name ? `Hello, ${name}` : "Your hospital visit"}</p>
       {appointment && (
         <p className="mt-1 text-sm text-secondary-text">
-          {appointment.departmentId} Â· {appointment.date} at {appointment.time}
+          {appointment.departmentId} · {appointment.date} at {appointment.time}
         </p>
       )}
       {journey.activeAgent && <p className="mt-3 text-xs font-semibold text-cobalt-blue">{AGENT_SAYS[journey.activeAgent]}</p>}
@@ -140,8 +140,8 @@ export function PatientNavigatePage() {
                 <p className="mt-1 text-xl font-semibold">{nav.destinationName}</p>
                 <p className="mt-1 text-xs text-cool-grey">
                   {nav.knownWalkingDistanceMetres != null && `${Math.round(nav.knownWalkingDistanceMetres)} m of walking`}
-                  {nav.floorTransitions.length > 0 && ` Â· ${nav.floorTransitions.length} floor change`}
-                  {wheelchair && " Â· wheelchair accessible"}
+                  {nav.floorTransitions.length > 0 && ` · ${nav.floorTransitions.length} floor change`}
+                  {wheelchair && " · wheelchair accessible"}
                 </p>
               </div>
               <ol className="space-y-2">
@@ -159,7 +159,7 @@ export function PatientNavigatePage() {
                 <Accessibility size={16} className="mr-2 inline" /> {wheelchair ? "Use the standard route" : "I need a wheelchair-accessible route"}
               </button>
               <button disabled={busy} onClick={() => setScan("reached")} className="w-full rounded-xl bg-cobalt-blue py-3 text-sm font-semibold text-pure-white">
-                <QrCode size={16} className="mr-2 inline" /> I've arrived â€” scan the QR at {nav.destinationName}
+                <QrCode size={16} className="mr-2 inline" /> I've arrived — scan the QR at {nav.destinationName}
               </button>
             </>
           )}
