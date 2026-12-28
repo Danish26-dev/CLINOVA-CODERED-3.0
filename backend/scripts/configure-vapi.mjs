@@ -8,8 +8,13 @@
 //      and sent back unchanged apart from toolIds.
 //   3. Sets assistant.server = { url: <webhook>, credentialId } and merges the
 //      required serverMessages into the existing list.
-//   4. Optional (--append-prompt): appends the CLINOVA operating rules to the
-//      existing system prompt, once. Off by default.
+//   4. Optional (--update-prompt): replaces the prompt sentences that say no
+//      backend integrations are configured (they would stop the model from
+//      using the tools) and adds a short tool-usage section. Exact text
+//      replacements only; aborts if a target sentence isn't found. If the
+//      prompt has none of the targets, the CLINOVA rules are appended once.
+//   Before --apply changes anything, the full current assistant JSON is saved
+//   to BACKUP_DIR (default: the current directory) so it can be restored.
 // Voice, transcriber, language, interruption settings and the phone number
 // are never sent, so they are never modified.
 //
@@ -20,14 +25,17 @@
 //   VAPI_CREDENTIAL_ID=...              (Bearer Token custom credential whose token
 //                                         equals the clinova-vapi-webhook-token secret)
 //   CLINOVA_WEBHOOK_URL=https://<service>/api/vapi/webhook
-//   node scripts/configure-vapi.mjs [--apply] [--append-prompt]
+//   node scripts/configure-vapi.mjs [--apply] [--update-prompt]
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 const API = "https://api.vapi.ai";
 const KEY = process.env.VAPI_PRIVATE_API_KEY;
 const ASSISTANT_ID = process.env.VAPI_ASSISTANT_ID;
 const CREDENTIAL_ID = process.env.VAPI_CREDENTIAL_ID;
 const WEBHOOK = process.env.CLINOVA_WEBHOOK_URL;
 const APPLY = process.argv.includes("--apply");
-const APPEND_PROMPT = process.argv.includes("--append-prompt");
+const UPDATE_PROMPT = process.argv.includes("--update-prompt");
+const BACKUP_DIR = process.env.BACKUP_DIR || process.cwd();
 
 for (const [name, value] of Object.entries({ VAPI_PRIVATE_API_KEY: KEY, VAPI_ASSISTANT_ID: ASSISTANT_ID, VAPI_CREDENTIAL_ID: CREDENTIAL_ID, CLINOVA_WEBHOOK_URL: WEBHOOK })) {
   if (!value) {
@@ -36,7 +44,10 @@ for (const [name, value] of Object.entries({ VAPI_PRIVATE_API_KEY: KEY, VAPI_ASS
   }
 }
 
-const REQUIRED_SERVER_MESSAGES = ["status-update", "transcript", "speech-update", "conversation-update", "tool-calls", "end-of-call-report", "hang"];
+const REQUIRED_SERVER_MESSAGES = ["status-update", "transcript", "speech-update", "conversation-update", "tool-calls", "end-of-call-report", "hang", "provider.failed", "language-change-detected"];
+// Vapi doesn't retry server messages by default. The backend is idempotent
+// (call ID / toolCallId), so retries are safe; auth/validation errors aren't retried.
+const BACKOFF_PLAN = { type: "exponential", maxRetries: 2, baseDelaySeconds: 1, excludedStatusCodes: [400, 401, 403, 404] };
 
 const DATE = { type: "string", description: "Date in YYYY-MM-DD format. Convert relative dates like 'tomorrow' to an absolute date first." };
 const TIME = { type: "string", description: "Time in 24-hour HH:mm format, e.g. 09:30 or 14:00." };
@@ -93,6 +104,38 @@ const TOOLS = [
   },
 ];
 
+// Exact sentence replacements for prompts written before the backend tools
+// existed. Each `from` must appear verbatim; otherwise nothing is changed.
+const PROMPT_REPLACEMENTS = [
+  {
+    from: "- No appointment, patient-record, or hospital backend integrations are currently configured. Therefore, collect the request without claiming completion and explain that human follow-up is needed. Do not invent doctors, slots, appointment IDs, confirmation numbers, fees, policies, or system results.",
+    to: "- Verify the caller with lookup_patient (it uses the number they are calling from). Call check_appointment_availability before offering any time, and only offer the times it returns. Call book_appointment or reschedule_appointment only after the caller confirms the details, and say it is booked or changed only when the tool returns a booking reference or a Rescheduled result. For tools, convert dates to YYYY-MM-DD and times to 24-hour HH:mm. Cancellations are not available as a tool: take the request and use escalate_to_staff. Do not invent doctors, slots, appointment IDs, confirmation numbers, fees, policies, or system results.",
+  },
+  {
+    from: "An emergency transfer destination is not currently configured, so never claim you are transferring the caller.",
+    to: 'Immediately call escalate_to_staff with urgency "emergency" so hospital staff are alerted. Live call transfer is not available, so never claim you are transferring the caller.',
+  },
+  {
+    from: "A transfer/callback tool and destination are not currently configured, so explain that limitation honestly and provide only verified alternative contact information if available.",
+    to: "Use escalate_to_staff to alert hospital staff, who will follow up with the caller; share the hospital contact number only if the tool returns one. Live call transfer is not available, so never claim you are transferring the caller.",
+  },
+  {
+    from: "These backend agents and tools are not currently configured. Do not claim any has performed an operation. Explain the limitation and offer human assistance.",
+    to: "Only the reception tools named in this prompt are live. Do not claim any other agent has performed an operation; offer human assistance instead.",
+  },
+];
+
+const PROMPT_TOOLS_SECTION = `
+
+AVAILABLE HOSPITAL TOOLS
+Today is {{"now" | date: "%A, %Y-%m-%d", "Asia/Kolkata"}} (India time). Use it to turn "today", "tomorrow" or a weekday into a YYYY-MM-DD date for the tools.
+- lookup_patient: verify the caller by their calling number; tells you new vs returning and any active appointment.
+- check_appointment_availability, book_appointment, reschedule_appointment: real slots and bookings.
+- get_department_information: hospital hours, departments, visiting hours, procedures and billing process, from approved hospital documents. If it cannot confirm something, say so.
+- get_queue_status: live queue, if the hospital provides it.
+- get_administrative_status: billing or report-readiness status only; never interpret results.
+- escalate_to_staff: alert hospital staff (use urgency "emergency" for anything potentially life-threatening).`;
+
 const PROMPT_MARKER = "[CLINOVA OPERATING RULES]";
 const PROMPT_RULES = `
 
@@ -118,6 +161,11 @@ async function main() {
   console.log(APPLY ? "APPLY MODE — changes will be made.\n" : "DRY RUN — no changes. Re-run with --apply.\n");
 
   const assistant = await vapi("GET", `/assistant/${ASSISTANT_ID}`);
+  let backupPath = null;
+  if (APPLY) {
+    backupPath = join(BACKUP_DIR, `vapi-assistant-backup-${Date.now()}.json`);
+    writeFileSync(backupPath, JSON.stringify(assistant, null, 2));
+  }
   console.log(`Assistant: ${assistant.name ?? assistant.id}`);
   console.log(`  current server.url: ${assistant.server?.url ?? "(none)"}`);
   console.log(`  current serverMessages: ${(assistant.serverMessages ?? []).join(", ") || "(Vapi default)"}`);
@@ -154,22 +202,35 @@ async function main() {
   const mergedServerMessages = Array.from(new Set([...(assistant.serverMessages ?? []), ...REQUIRED_SERVER_MESSAGES]));
   const model = { ...assistant.model, toolIds: mergedToolIds };
 
-  if (APPEND_PROMPT) {
+  if (UPDATE_PROMPT) {
     const messages = Array.isArray(model.messages) ? [...model.messages] : [];
     const sysIdx = messages.findIndex((m) => m.role === "system");
-    if (sysIdx >= 0 && !String(messages[sysIdx].content).includes(PROMPT_MARKER)) {
-      messages[sysIdx] = { ...messages[sysIdx], content: `${messages[sysIdx].content}${PROMPT_RULES}` };
-      console.log("  system prompt: CLINOVA operating rules will be appended");
-    } else if (sysIdx < 0) {
-      messages.unshift({ role: "system", content: PROMPT_RULES.trim() });
-      console.log("  system prompt: none found — CLINOVA operating rules will be added");
+    const current = sysIdx >= 0 ? String(messages[sysIdx].content) : "";
+    let next = current;
+    if (current.includes("AVAILABLE HOSPITAL TOOLS") || current.includes(PROMPT_MARKER)) {
+      console.log("\n  system prompt: already updated — left as is");
     } else {
-      console.log("  system prompt: CLINOVA operating rules already present");
+      const found = PROMPT_REPLACEMENTS.filter((r) => current.includes(r.from));
+      if (found.length === PROMPT_REPLACEMENTS.length) {
+        for (const r of PROMPT_REPLACEMENTS) next = next.replace(r.from, r.to);
+        next += PROMPT_TOOLS_SECTION;
+        console.log("\n  system prompt changes:");
+        for (const r of PROMPT_REPLACEMENTS) console.log(`    - REMOVE: ${r.from}\n      ADD:    ${r.to}\n`);
+        console.log(`    - APPEND:${PROMPT_TOOLS_SECTION.replace(/\n/g, "\n      ")}`);
+      } else if (found.length === 0) {
+        next = `${current}${PROMPT_RULES}`;
+        console.log("\n  system prompt: no known 'not configured' sentences found — CLINOVA operating rules will be appended");
+      } else {
+        throw new Error(`Only ${found.length}/${PROMPT_REPLACEMENTS.length} expected prompt sentences were found; the prompt was edited since this script was written. Update it by hand instead of partially.`);
+      }
+      if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: next };
+      else messages.unshift({ role: "system", content: next.trim() });
+      model.messages = messages;
+      console.log(`  system prompt length: ${current.length} -> ${next.length} chars`);
     }
-    model.messages = messages;
   }
 
-  const patch = { model, server: { url: WEBHOOK, credentialId: CREDENTIAL_ID }, serverMessages: mergedServerMessages };
+  const patch = { model, server: { url: WEBHOOK, credentialId: CREDENTIAL_ID, timeoutSeconds: 20, backoffPlan: BACKOFF_PLAN }, serverMessages: mergedServerMessages };
   console.log(`\nAssistant patch: server.url -> ${WEBHOOK}; serverMessages -> ${mergedServerMessages.join(", ")}; toolIds -> ${mergedToolIds.length}`);
 
   if (!APPLY) {
@@ -178,6 +239,7 @@ async function main() {
   }
   if (toolIds.length !== TOOLS.length) throw new Error("Not all tools were created — assistant not patched.");
   await vapi("PATCH", `/assistant/${ASSISTANT_ID}`, patch);
+  console.log(`(backup of the previous assistant config: ${backupPath})`);
   const after = await vapi("GET", `/assistant/${ASSISTANT_ID}`);
   console.log(`\nDone. server.url=${after.server?.url}; toolIds=${after.model?.toolIds?.length}; voice=${after.voice?.provider ?? "unchanged"}; transcriber=${after.transcriber?.provider ?? "unchanged"}`);
 }
