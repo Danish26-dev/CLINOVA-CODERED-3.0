@@ -206,6 +206,16 @@ export async function findActiveAppointmentForPatient(hospitalId: string, patien
   return snap.docs[0].data() as Appointment;
 }
 
+/** The booking this visit is about: the one the patient checked in for (journey.appointmentId)
+ *  if it's still active, else their latest active booking. */
+export async function appointmentForJourney(j: { hospitalId: string; patientId: string; appointmentId?: string | null }): Promise<Appointment | null> {
+  if (j.appointmentId) {
+    const a = await getAppointment(j.appointmentId);
+    if (a && a.patientId === j.patientId && a.hospitalId === j.hospitalId && ["booked", "rescheduled"].includes(a.status)) return a;
+  }
+  return findActiveAppointmentForPatient(j.hospitalId, j.patientId);
+}
+
 export async function rescheduleAppointmentIfFree(
   appointmentId: string,
   hospitalId: string,

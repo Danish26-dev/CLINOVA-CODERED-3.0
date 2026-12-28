@@ -247,7 +247,7 @@ export function agentScript(agent: AirGent, ctx: VisitContext): Turn[] {
         o
           ? {
               id: "after",
-              say: `You also have a ${o.department} appointment at ${o.time} on ${spokenDate(o.date)}. Shall I show you that path?`,
+              say: `You also have ${/^[aeiou]/i.test(o.department) ? "an" : "a"} ${o.department} appointment at ${o.time} on ${spokenDate(o.date)}. Shall I show you that path?`,
               choices: [
                 { label: `Yes, show the ${o.department} path`, keywords: ["show", "path", "go", ...departmentKeywords(o.department), ...YES], reply: `Okay! Your ${o.department} path starts at ARRIVA by the entrance. Head back there and follow the new line.`, action: "switch-booking", value: o.appointmentId },
                 { label: "Not now", keywords: ["later", "not now", ...NO], reply: "Alright. Take care, and see you soon." },

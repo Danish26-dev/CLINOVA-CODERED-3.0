@@ -276,7 +276,7 @@ export async function agentReached(j: PatientJourney, agent: AirGent, distanceM:
       const currentOrder = existing.activeAgent ? AGENTS.indexOf(existing.activeAgent) : -1;
       return AGENTS.indexOf(agent) >= currentOrder ? { activeAgent: agent, currentStage: STAGE_FOR[agent] } : {};
     },
-    { agent, action: "patient-within-radius", detail: `Patient came within ${distanceM.toFixed(1)} m of ${agent} (AR-tracked, 5.08 m radius).` }
+    { agent, action: "patient-within-radius", detail: `Patient came within ${distanceM.toFixed(1)} m of ${agent} (5.08 m radius).` }
   );
   if (duplicate) return { journey: next, message: SAYS[agent], duplicate: true };
   broadcast("clinova:journey:updated", next.journeyId, next.hospitalId, { patientId: next.patientId, journeyId: next.journeyId, currentStage: next.currentStage, activeAgent: next.activeAgent, reachedAgent: agent });

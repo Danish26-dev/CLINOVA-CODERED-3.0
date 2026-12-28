@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireStaff, requireFirestore, hospitalScope } from "./calls.js";
 import { rateLimit } from "../middleware/rateLimit.js";
 import { isKnownHospital } from "../services/hospital.js";
-import { getHospital, findActiveAppointmentForPatient } from "../services/domainStore.js";
+import { getHospital, appointmentForJourney } from "../services/domainStore.js";
 import { JourneyError, journeyFromToken, publicJourney } from "../services/navix.js";
 import {
   AGENTS,
@@ -231,7 +231,7 @@ airgentAppRouter.post("/visit/:hospitalId/check-in/confirm", checkInLimiter, req
 airgentAppRouter.get("/visit-session", visitLimiter, requireFirestore, async (req, res) => {
   try {
     const j = await journeyFromToken(req.header("x-journey-token") || "");
-    const appt = await findActiveAppointmentForPatient(j.hospitalId, j.patientId);
+    const appt = await appointmentForJourney(j);
     const deployment = await deploymentForBooking(j.hospitalId, appt?.departmentId ?? null);
     res.json({ journey: publicJourney(j), booking: appt ? { reference: appt.appointmentId.slice(0, 8).toUpperCase(), department: appt.departmentId, date: appt.appointmentDate, time: appt.appointmentTime } : null, deployment: deployment ? publicDeployment(deployment) : null });
   } catch (err) {
