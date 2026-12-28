@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { AgentAvatar } from "./AgentAvatar";
 import { AGENTS, AGENT_COLOR, AGENT_RADIUS_M, AGENT_ROLE, type AirGent, type Deployment } from "./agents";
 import { visitApi, AppApiError, type Booking, type CheckedIn, type VisitSummary } from "./airgentApi";
-import { animateAgent, arSupported, buildPath, createAgent, floorDistance, startAr, type AgentObject, type ArRuntime } from "./arScene";
+import { animateAgent, arSupported, buildPath, createAgent, floorDistance, startAr, waitForElement, type AgentObject, type ArRuntime } from "./arScene";
 import { enableNotifications, gpsDistanceM, notificationsState, notify, setupPwa, speak } from "./pwa";
 import { Shell } from "./DeployPage";
 
@@ -181,9 +181,9 @@ export function VisitPage() {
     if (simulate) return simulateWalk(dep);
     try {
       if (!(await arSupported())) throw new Error("AR needs Chrome on an Android phone with Google Play Services for AR.");
-      await new Promise((r) => requestAnimationFrame(r));
+      const overlay = await waitForElement(overlayRef);
       const rt = await startAr({
-        overlay: overlayRef.current!,
+        overlay,
         onFrame,
         onEnd: () => {
           rtRef.current = null;

@@ -29,10 +29,15 @@ export interface ArRuntime {
 /** Ask for the richest session first, then fall back: some phones refuse
  *  dom-overlay or local-floor, and Chrome rejects the whole request if a
  *  feature it can't give is listed. */
-async function requestArSession(overlay: HTMLElement): Promise<XRSession> {
+async function requestArSession(overlay: HTMLElement | null): Promise<XRSession> {
+  const withOverlay = overlay instanceof Element && overlay.isConnected;
   const attempts: XRSessionInit[] = [
-    { requiredFeatures: ["dom-overlay"], optionalFeatures: ["local-floor"], domOverlay: { root: overlay } },
-    { optionalFeatures: ["dom-overlay", "local-floor"], domOverlay: { root: overlay } },
+    ...(withOverlay
+      ? [
+          { requiredFeatures: ["dom-overlay"], optionalFeatures: ["local-floor"], domOverlay: { root: overlay } },
+          { optionalFeatures: ["dom-overlay", "local-floor"], domOverlay: { root: overlay } },
+        ]
+      : []),
     { optionalFeatures: ["local-floor"] },
     {},
   ];
@@ -50,8 +55,14 @@ async function requestArSession(overlay: HTMLElement): Promise<XRSession> {
   throw new Error(`Could not start AR on this phone (${msg}). Update Chrome and "Google Play Services for AR" from the Play Store, then try again.`);
 }
 
+/** Resolves once React has mounted the element behind `ref` (up to ~1 s). */
+export async function waitForElement(ref: { current: HTMLElement | null }): Promise<HTMLElement | null> {
+  for (let i = 0; i < 60 && !ref.current?.isConnected; i++) await new Promise((r) => requestAnimationFrame(r));
+  return ref.current?.isConnected ? ref.current : null;
+}
+
 export async function startAr(opts: {
-  overlay: HTMLElement;
+  overlay: HTMLElement | null;
   onFrame: (rt: ArRuntime, timeMs: number, camera: THREE.Vector3) => void;
   /** Screen tap in AR (fires whether or not the overlay is shown). */
   onSelect?: () => void;

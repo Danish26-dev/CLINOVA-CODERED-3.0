@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { AgentAvatar } from "./AgentAvatar";
 import { AGENTS, AGENT_COLOR, AGENT_ROLE, type AirGent, type FloorPoint } from "./agents";
 import { operatorApi, AppApiError, type DeploySession } from "./airgentApi";
-import { animateAgent, arSupported, buildPath, createAgent, disposeGroup, startAr, type AgentObject, type ArRuntime } from "./arScene";
+import { animateAgent, arSupported, buildPath, createAgent, disposeGroup, startAr, waitForElement, type AgentObject, type ArRuntime } from "./arScene";
 import { compressPhoto, setupPwa, speak } from "./pwa";
 
 type Rec = "idle" | "recording" | "paused";
@@ -153,16 +153,14 @@ export function DeployPage() {
   const openCamera = async () => {
     setNotice(null);
     resetDrawing();
-    await api.details({ destinationName: destination || null }).catch(() => undefined);
-    if (simulate) {
-      setPhase("ar");
-      return;
-    }
+    // Don't await: Chrome only allows the AR request shortly after the tap.
+    void api.details({ destinationName: destination || null }).catch(() => undefined);
     setPhase("ar");
+    if (simulate) return;
     try {
-      await new Promise((r) => requestAnimationFrame(r)); // overlay element must be in the DOM
+      const overlay = await waitForElement(overlayRef); // the overlay must be in the DOM before AR starts
       rtRef.current = await startAr({
-        overlay: overlayRef.current!,
+        overlay,
         onFrame,
         onSelect: () => tapRef.current(),
         onEnd: () => {
@@ -172,6 +170,7 @@ export function DeployPage() {
       });
       if (!rtRef.current.hasOverlay) speak("This phone hides the buttons in camera mode, so use taps. Stand at ARRIVA's spot and tap the screen to start drawing.");
     } catch (e) {
+      rtRef.current = null;
       setPhase("setup");
       setNotice(e instanceof Error ? e.message : "Could not start the camera in AR.");
     }
