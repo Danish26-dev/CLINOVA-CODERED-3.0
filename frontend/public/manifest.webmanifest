@@ -1,0 +1,12 @@
+{
+  "name": "CLINOVA Mapping",
+  "short_name": "CLINOVA Map",
+  "description": "Map hospital pathways with CLINOVA Spatial Studio",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F8F9FC",
+  "theme_color": "#021861",
+  "icons": [{ "src": "/spatial-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
