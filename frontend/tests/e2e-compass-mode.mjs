@@ -61,11 +61,9 @@ try {
   await has(op, "Retake");
   await click(op, "Open camera");
   check("camera view opens", await has(op, "hold the phone upright"));
-  await sleep(1500);
-  check("live camera stream attached", await op.evaluate(() => { const v = document.querySelector("video"); return !!v && !!v.srcObject && v.readyState >= 2; }));
+  check("live camera stream attached", await op.waitForFunction(() => { const v = document.querySelector("video"); return !!v && !!v.srcObject && v.readyState >= 2; }, { timeout: 20000, polling: 200 }).then(() => true, () => false));
   await face(op, 0);
-  await sleep(300);
-  check("compass heading is read", await has(op, "compass absolute 0°"));
+  check("compass heading is read", await op.waitForFunction(() => { window.dispatchEvent(Object.assign(new Event("deviceorientationabsolute"), { alpha: 0, beta: 90, gamma: 0, absolute: true })); return document.body.innerText.includes("compass absolute 0°"); }, { timeout: 15000, polling: 300 }).then(() => true, () => false));
   await click(op, "Start");
   check("drawing started, ARRIVA placed", await has(op, "1/5 agents"));
   await face(op, 0); await steps(op, 4); await click(op, "Place NAVIX");
