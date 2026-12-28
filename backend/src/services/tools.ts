@@ -47,9 +47,26 @@ export interface ToolOutcome {
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD");
 const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "time must be HH:mm (24h)");
 
+// Common spoken names / spellings → the hospital's department name stem.
+const DEPARTMENT_ALIASES: Array<[RegExp, string]> = [
+  [/gyn|gynec|gynaec|obstet|ob-?gyn|women/, "gynaec"],
+  [/ortho|bone|joint|fracture/, "ortho"],
+  [/p(a)?ediatr|child|kids?\b|paed/, "paed"],
+  [/cardi|heart/, "cardio"],
+  [/general|physician|gp\b/, "general"],
+  [/diagnos|lab|scan|x-?ray|test/, "diagnos"],
+];
+
 function normaliseDepartment(input: string, departments: string[]): string | null {
   const needle = input.trim().toLowerCase();
-  return departments.find((d) => d.toLowerCase() === needle) ?? departments.find((d) => d.toLowerCase().includes(needle) || needle.includes(d.toLowerCase())) ?? null;
+  const exact = departments.find((d) => d.toLowerCase() === needle) ?? departments.find((d) => d.toLowerCase().includes(needle) || needle.includes(d.toLowerCase()));
+  if (exact) return exact;
+  for (const [re, stem] of DEPARTMENT_ALIASES) {
+    if (!re.test(needle)) continue;
+    const hit = departments.find((d) => d.toLowerCase().replace("gynec", "gynaec").includes(stem));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function isoWeekday(date: string): number {

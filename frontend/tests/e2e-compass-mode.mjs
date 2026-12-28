@@ -99,38 +99,8 @@ try {
   await click(op, "Deploy AirGents");
   check("deployed", await has(op, "AirGents deployed"));
 
-  // ---- patient ----
-  const hospitalId = (await (await fetch(`${API}/api/config/public`)).json()).hospitalId;
-  const pt = await browser.newPage();
-  pt.on("pageerror", (e) => errors.push(`patient: ${e.message}`));
-  await pt.setViewport({ width: 390, height: 844, isMobile: true });
-  await pt.goto(`${APP}/app/visit/${hospitalId}`, { waitUntil: "domcontentloaded", timeout: 60000 });
-  await has(pt, "I'm ARRIVA");
-  await pt.type('input[inputmode="numeric"]', number.slice(-4));
-  await click(pt, "Find my booking");
-  await has(pt, "Paediatrics");
-  await pt.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Paediatrics"))?.click());
-  check("patient checked in", await has(pt, "You're checked in"));
-  await click(pt, "Open camera");
-  await sleep(1500);
-  await face(pt, 0);
-  await sleep(300);
-  // Agents are ~2.8 m apart and each has a 5.08 m radius, so several can greet
-  // at once: record every greeting that appears.
-  await pt.evaluate(() => {
-    window.__seen = new Set();
-    const scan = () => { for (const m of document.body.innerText.matchAll(/I'm (NAVIX|CONSULTA|SERVIX|CONTINUA)/g)) window.__seen.add(m[1]); };
-    new MutationObserver(scan).observe(document.body, { subtree: true, childList: true, characterData: true });
-    scan();
-  });
-  for (let i = 0; i < 12; i++) await face(pt, 0);
-  await steps(pt, 7); // north
-  for (let i = 0; i < 12; i++) await face(pt, 90);
-  await steps(pt, 12); // east
-  await sleep(800);
-  const seen = await pt.evaluate(() => [...window.__seen]);
-  for (const a of ["NAVIX", "CONSULTA", "SERVIX", "CONTINUA"]) check(`${a} notifies the patient within 200 inches`, seen.includes(a), seen.join(","));
-  await pt.screenshot({ path: `${SHOTS}/compass-2-patient-camera.png` });
+  // The patient side (talking AirGents, verification, switching paths) is
+  // covered end to end by tests/e2e-demo-journey.mjs.
   check("no page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {
   await browser.close();

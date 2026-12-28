@@ -282,3 +282,48 @@ export async function agentReached(j: PatientJourney, agent: AirGent, distanceM:
   broadcast("clinova:journey:updated", next.journeyId, next.hospitalId, { patientId: next.patientId, journeyId: next.journeyId, currentStage: next.currentStage, activeAgent: next.activeAgent, reachedAgent: agent });
   return { journey: next, message: SAYS[agent], duplicate: false };
 }
+
+// ---------------------------------------------------------------------
+// Demo paths: a ready-made compass-mode path for a department, so the
+// patient side can be shown with the joystick without walking the building.
+// Shape: 8 m straight from ARRIVA to NAVIX, then a turn (right or left)
+// and three 8 m legs to CONSULTA, SERVIX and CONTINUA. 8 m spacing keeps
+// each agent's 5.08 m radius separate, so they greet one at a time.
+// ---------------------------------------------------------------------
+const DEMO_SPACING_M = 8;
+const DEMO_STEP_M = 0.5;
+
+export async function createDemoPath(hospitalId: string, destinationName: string, turn: "right" | "left"): Promise<AirgentDeployment> {
+  const hospital = await getHospital(hospitalId);
+  if (!hospital?.departments.includes(destinationName)) throw new JourneyError(400, "unknown_department", `${destinationName} is not a department of this hospital.`);
+  const path: FloorPoint[] = [];
+  const n = DEMO_SPACING_M / DEMO_STEP_M;
+  for (let i = 0; i <= n; i++) path.push([0, 0, -i * DEMO_STEP_M]); // north
+  const dir = turn === "right" ? 1 : -1; // east or west
+  for (let i = 1; i <= 3 * n; i++) path.push([dir * i * DEMO_STEP_M, 0, -DEMO_SPACING_M]);
+  const agents = AGENTS.map((agent, k) => ({ agent, pointIndex: k * n }));
+
+  const { deployment } = await createDeployment(hospitalId);
+  // Reuse the entrance photo and GPS from the latest real deployment, if any.
+  const previous = (await listDeployments(hospitalId)).filter((d) => d.deploymentId !== deployment.deploymentId);
+  const withPhoto = previous.find((d) => d.agents.find((a) => a.agent === "ARRIVA")?.hasPhoto);
+  if (withPhoto) {
+    const photo = await getPhoto(withPhoto.deploymentId, "ARRIVA");
+    if (photo) await savePhoto(deployment, "ARRIVA", photo.bytes, photo.contentType);
+  }
+  const fresh = (await fs().collection(COL).doc(deployment.deploymentId).get()).data() as AirgentDeployment;
+  const gps = previous.find((d) => d.gps)?.gps ?? null;
+  const saved = await deployPath(fresh, { path, agents, destinationName, gps, trackingMode: "compass" });
+  await fs().collection(COL).doc(deployment.deploymentId).set({ demo: true, tokenHash: null }, { merge: true });
+  return { ...saved, demo: true, tokenHash: null } as AirgentDeployment;
+}
+
+// ---------------------------------------------------------------------
+// Conversations: what the patient answered when an AirGent asked them
+// something (shown live in CLINOVA Command → Patient Journeys).
+// ---------------------------------------------------------------------
+export async function agentInteraction(j: PatientJourney, agent: AirGent, question: string, answer: string) {
+  const next = await patchJourneyOnSite(j.hospitalId, j.patientId, {}, { agent, action: "patient-answered", detail: `${question} → ${answer}` });
+  broadcast("clinova:journey:updated", next.journeyId, next.hospitalId, { patientId: next.patientId, journeyId: next.journeyId, currentStage: next.currentStage, activeAgent: next.activeAgent });
+  return next;
+}

@@ -15,14 +15,16 @@ import { colorAt } from "./arScene";
 
 export const STEP_M = 0.7;
 const EYE_H = 1.4; // phone height above the floor
-const AGENT_H = 1.25; // sphere centre height
-const AGENT_R = 0.22; // sphere radius, metres
+const AGENT_H = 1.15; // sphere centre height
+const AGENT_R = 0.38; // sphere radius, metres (big enough to read from across a corridor)
 const HALF_FOV = (32 * Math.PI) / 180;
 
 export interface WalkScene {
   path: FloorPoint[];
   placements: Array<{ agent: AirGent; pointIndex: number }>;
   agents: Array<{ agent: AirGent; position: FloorPoint }>;
+  /** The agent currently talking to the patient (animated). */
+  speaking?: AirGent | null;
 }
 
 export interface WalkStatus {
@@ -235,7 +237,8 @@ function draw(canvas: HTMLCanvasElement, scene: WalkScene, pos: { x: number; z: 
       .sort((p, q) => q.c.fwd - p.c.fwd);
     for (const a of visible) {
       if (a.c.fwd < 0.5) continue;
-      const bob = Math.sin(t / 600 + AGENTS.indexOf(a.agent)) * 0.04;
+      const talking = scene.speaking === a.agent;
+      const bob = talking ? Math.abs(Math.sin(t / 140)) * 0.06 : Math.sin(t / 600 + AGENTS.indexOf(a.agent)) * 0.04;
       const p = project(a.c, AGENT_H + bob);
       const r = (f * AGENT_R) / a.c.fwd;
       if (p.x < -r || p.x > w + r) continue;
@@ -244,9 +247,10 @@ function draw(canvas: HTMLCanvasElement, scene: WalkScene, pos: { x: number; z: 
       ctx.beginPath();
       ctx.ellipse(floor.x, floor.y, r * 0.9, r * 0.25, 0, 0, Math.PI * 2);
       ctx.fill();
-      drawEyeSphere(ctx, a.agent, p.x, p.y, r, t);
+      if (talking) drawSoundRings(ctx, a.agent, p.x, p.y, r, t);
+      drawEyeSphere(ctx, a.agent, p.x, p.y, r * (talking ? 1 + Math.sin(t / 110) * 0.04 : 1), t, talking);
       ctx.fillStyle = "#fff";
-      ctx.font = `600 ${Math.max(10, Math.min(16, r * 0.5))}px Inter, sans-serif`;
+      ctx.font = `700 ${Math.max(12, Math.min(20, r * 0.45))}px Inter, sans-serif`;
       ctx.textAlign = "center";
       ctx.fillText(`${a.agent} · ${Math.hypot(a.c.fwd, a.c.right).toFixed(1)} m`, p.x, p.y - r - 8);
     }
@@ -254,7 +258,20 @@ function draw(canvas: HTMLCanvasElement, scene: WalkScene, pos: { x: number; z: 
   drawMiniMap(ctx, scene, pos, headingDeg, w, h);
 }
 
-export function drawEyeSphere(ctx: CanvasRenderingContext2D, agent: AirGent, x: number, y: number, r: number, t: number) {
+function drawSoundRings(ctx: CanvasRenderingContext2D, agent: AirGent, x: number, y: number, r: number, t: number) {
+  ctx.strokeStyle = AGENT_COLOR[agent];
+  ctx.lineWidth = Math.max(2, r * 0.08);
+  for (let k = 0; k < 3; k++) {
+    const phase = ((t / 1300 + k / 3) % 1 + 1) % 1;
+    ctx.globalAlpha = 0.7 * (1 - phase);
+    ctx.beginPath();
+    ctx.arc(x, y, r * (1.05 + phase * 0.6), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+export function drawEyeSphere(ctx: CanvasRenderingContext2D, agent: AirGent, x: number, y: number, r: number, t: number, talking = false) {
   const color = AGENT_COLOR[agent];
   const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
   g.addColorStop(0, "#ffffff");
@@ -277,6 +294,12 @@ export function drawEyeSphere(ctx: CanvasRenderingContext2D, agent: AirGent, x: 
     ctx.fillStyle = "#fff";
     ctx.beginPath();
     ctx.arc(x + r * 0.06, y - r * 0.12, r * 0.05, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (talking) {
+    ctx.fillStyle = "rgba(11,16,32,0.8)";
+    ctx.beginPath();
+    ctx.ellipse(x, y + r * 0.48, r * 0.2, r * (0.05 + Math.abs(Math.sin(t / 90)) * 0.1), 0, 0, Math.PI * 2);
     ctx.fill();
   }
 }

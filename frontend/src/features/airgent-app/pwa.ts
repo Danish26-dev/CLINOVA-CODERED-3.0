@@ -84,3 +84,102 @@ export function openInChromeHref(): string {
   const u = new URL(window.location.href);
   return `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=com.android.chrome;end`;
 }
+
+/** Speak and resolve when finished (or after a timeout if the phone has no voice). */
+export function speakAsync(text: string): Promise<void> {
+  return new Promise((resolve) => {
+    const fallback = setTimeout(resolve, Math.min(12000, 900 + text.length * 70));
+    try {
+      if (!("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1;
+      u.pitch = 1.1;
+      u.onend = u.onerror = () => {
+        clearTimeout(fallback);
+        resolve();
+      };
+      window.speechSynthesis.speak(u);
+    } catch {
+      /* fallback timer resolves */
+    }
+  });
+}
+
+export function stopSpeaking(): void {
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+    /* ignore */
+  }
+}
+
+type Recognition = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  continuous: boolean;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  abort(): void;
+};
+
+export function voiceInputSupported(): boolean {
+  const w = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
+  return !!(w.SpeechRecognition || w.webkitSpeechRecognition);
+}
+
+/** Listen once (Chrome on Android uses Google speech). Resolves with what was
+ *  heard (all alternatives, lower-case), or [] on silence / error. */
+export function listenOnce(timeoutMs = 7000): { result: Promise<string[]>; cancel: () => void } {
+  const w = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
+  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  if (!Ctor) return { result: Promise.resolve([]), cancel: () => undefined };
+  const rec = new Ctor();
+  rec.lang = navigator.language || "en-IN";
+  rec.interimResults = false;
+  rec.maxAlternatives = 4;
+  rec.continuous = false;
+  let done = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const result = new Promise<string[]>((resolve) => {
+    const finish = (v: string[]) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        rec.abort();
+      } catch {
+        /* ignore */
+      }
+      resolve(v);
+    };
+    rec.onresult = (e) => {
+      const alts: string[] = [];
+      for (let i = 0; i < e.results.length; i++) for (let j = 0; j < e.results[i].length; j++) alts.push(e.results[i][j].transcript.toLowerCase());
+      finish(alts);
+    };
+    rec.onerror = () => finish([]);
+    rec.onend = () => finish([]);
+    timer = setTimeout(() => finish([]), timeoutMs);
+    try {
+      rec.start();
+    } catch {
+      finish([]);
+    }
+  });
+  return {
+    result,
+    cancel: () => {
+      done = true;
+      clearTimeout(timer);
+      try {
+        rec.abort();
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+}

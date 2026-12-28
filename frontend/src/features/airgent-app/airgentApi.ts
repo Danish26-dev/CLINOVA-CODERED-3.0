@@ -77,5 +77,7 @@ export const visitApi = {
     req<{ booking: CheckedIn["booking"] | null; deployment: Deployment | null; journey: { activeAgent?: AirGent | null } }>("GET", "/api/visit-session", { "x-journey-token": token }),
   reached: (token: string, agent: AirGent, distanceM: number) =>
     req<{ message: string; duplicate: boolean }>("POST", "/api/visit-session/agent-reached", { "x-journey-token": token }, { agent, distanceM }),
+  interaction: (token: string, agent: AirGent, question: string, answer: string) =>
+    req<{ ok: true }>("POST", "/api/visit-session/agent-interaction", { "x-journey-token": token }, { agent, question: question.slice(0, 160), answer: answer.slice(0, 120) }),
   photoUrl: (hospitalId: string, deploymentId: string, agent: AirGent) => `${API}/api/visit/${encodeURIComponent(hospitalId)}/photos/${encodeURIComponent(deploymentId)}/${agent}`,
 };

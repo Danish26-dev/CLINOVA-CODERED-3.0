@@ -8,7 +8,9 @@ import { JourneyError, journeyFromToken, publicJourney } from "../services/navix
 import {
   AGENTS,
   AGENT_RADIUS_M,
+  agentInteraction,
   agentReached,
+  createDemoPath,
   confirmCheckIn,
   createDeployment,
   deployPath,
@@ -64,8 +66,21 @@ airgentAppRouter.get("/airgent-deployments", ...staff, async (req, res) => {
   const hospitalId = hospitalScope(req, res);
   if (!hospitalId) return;
   try {
-    const all = await listDeployments(hospitalId);
-    res.json({ deployments: all.filter((d) => d.status !== "DRAFT" || d.path.length === 0).slice(0, 20).map((d) => ({ ...publicDeployment(d), path: undefined, pointCount: d.path.length })) });
+    const [all, hospital] = await Promise.all([listDeployments(hospitalId), getHospital(hospitalId)]);
+    res.json({ departments: hospital?.departments ?? [], deployments: all.filter((d) => d.status !== "DRAFT" || d.path.length === 0).slice(0, 20).map((d) => ({ ...publicDeployment(d), path: undefined, pointCount: d.path.length })) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const DemoPath = z.object({ destinationName: z.string().min(2).max(60), turn: z.enum(["right", "left"]).default("right") });
+airgentAppRouter.post("/airgent-deployments/demo-path", ...staff, async (req, res) => {
+  const hospitalId = hospitalScope(req, res);
+  if (!hospitalId) return;
+  try {
+    const body = DemoPath.parse(req.body);
+    const d = await createDemoPath(hospitalId, body.destinationName, body.turn);
+    res.status(201).json({ deployment: { ...publicDeployment(d), path: undefined, pointCount: d.path.length } });
   } catch (err) {
     fail(res, err);
   }
@@ -232,6 +247,19 @@ airgentAppRouter.post("/visit-session/agent-reached", visitLimiter, requireFires
     if (j.arrival?.status !== "CONFIRMED") throw new JourneyError(409, "not_checked_in", "Please check in with ARRIVA first.");
     const r = await agentReached(j, body.agent as AirGent, body.distanceM);
     res.json({ journey: publicJourney(r.journey), message: r.message, duplicate: r.duplicate });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const Interaction = z.object({ agent: Agent, question: z.string().trim().min(1).max(160), answer: z.string().trim().min(1).max(120) });
+airgentAppRouter.post("/visit-session/agent-interaction", visitLimiter, requireFirestore, async (req, res) => {
+  try {
+    const body = Interaction.parse(req.body);
+    const j = await journeyFromToken(req.header("x-journey-token") || "");
+    if (j.arrival?.status !== "CONFIRMED") throw new JourneyError(409, "not_checked_in", "Please check in with ARRIVA first.");
+    await agentInteraction(j, body.agent as AirGent, body.question, body.answer);
+    res.json({ ok: true });
   } catch (err) {
     fail(res, err);
   }
