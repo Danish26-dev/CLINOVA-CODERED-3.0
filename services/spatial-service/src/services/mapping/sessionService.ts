@@ -35,7 +35,7 @@ export class SessionService {
     };
     await this.d.store.set(COL.sessions, id, session);
     await audit(this.d.store, input.hospitalId, actor, "session.create", "mappingSession", id, { mode: input.mode, ttlMinutes: ttl });
-    this.d.events.publish("spatial.mapping.session.created", input.hospitalId, { buildingId: input.buildingId, floorId: input.floorId }, { sessionId: id, mode: input.mode, expiresAt: session.expiresAt });
+    await this.d.events.publish("spatial.mapping.session.created", input.hospitalId, { buildingId: input.buildingId, floorId: input.floorId }, { sessionId: id, mode: input.mode, expiresAt: session.expiresAt });
     // The raw token is returned exactly once. Only its hash is stored.
     const url = `${this.d.cfg.frontendBaseUrl}/spatial-map/${token}`;
     return { sessionId: id, token, url, qrData: url, expiresAt: session.expiresAt, status: session.status, mapId: map.id };
@@ -52,7 +52,7 @@ export class SessionService {
     if (s.status !== "SUBMITTED" && s.status !== "REVOKED" && Date.parse(s.expiresAt) <= Date.now() && !(s as MappingSession & { expiredNotified?: boolean }).expiredNotified) {
       const next = { ...s, expiredNotified: true } as MappingSession;
       await this.d.store.set(COL.sessions, s.id, next);
-      this.d.events.publish("spatial.mapping.session.expired", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: s.id });
+      await this.d.events.publish("spatial.mapping.session.expired", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: s.id });
       return next;
     }
     return s;
@@ -82,7 +82,7 @@ export class SessionService {
     if (s.status === "SUBMITTED") throw conflict("This session was already submitted.");
     const next: MappingSession = { ...s, status: "CONNECTED", connectedAt: s.connectedAt ?? nowIso(), lastSeenAt: nowIso(), clientCapabilities };
     await this.d.store.set(COL.sessions, id, next);
-    if (!s.connectedAt) this.d.events.publish("spatial.mapping.session.connected", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id });
+    if (!s.connectedAt) await this.d.events.publish("spatial.mapping.session.connected", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id });
     return this.strip(next);
   }
 
@@ -91,7 +91,7 @@ export class SessionService {
     const next: MappingSession = { ...s, status: "REVOKED", revokedAt: nowIso() };
     await this.d.store.set(COL.sessions, id, next);
     await audit(this.d.store, s.hospitalId, actor, "session.revoke", "mappingSession", id);
-    this.d.events.publish("spatial.mapping.session.revoked", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id });
+    await this.d.events.publish("spatial.mapping.session.revoked", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id });
     return this.strip(next);
   }
 
@@ -104,7 +104,7 @@ export class SessionService {
     const draft = { revision: currentRev + 1, data: input.data, savedAt: nowIso() };
     const next: MappingSession = { ...s, draft, lastSeenAt: nowIso(), status: s.status === "ACTIVE" ? "CONNECTED" : s.status };
     await this.d.store.set(COL.sessions, id, next);
-    this.d.events.publish("spatial.mapping.progress", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id, revision: draft.revision, nodes: input.data.nodes.length, edges: input.data.edges.length, destinations: input.data.destinations.length });
+    await this.d.events.publish("spatial.mapping.progress", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id, revision: draft.revision, nodes: input.data.nodes.length, edges: input.data.edges.length, destinations: input.data.destinations.length });
     return { revision: draft.revision, savedAt: draft.savedAt };
   }
 
@@ -125,7 +125,7 @@ export class SessionService {
     const report = await this.spatial.validate(s.mapId, actor);
     const next: MappingSession = { ...s, status: "SUBMITTED", submittedAt: nowIso() };
     await this.d.store.set(COL.sessions, id, next);
-    this.d.events.publish("spatial.mapping.submitted", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id, mapId: s.mapId, status: submitted.status, valid: report.valid, errors: report.errors });
+    await this.d.events.publish("spatial.mapping.submitted", s.hospitalId, { buildingId: s.buildingId, floorId: s.floorId }, { sessionId: id, mapId: s.mapId, status: submitted.status, valid: report.valid, errors: report.errors });
     void map;
     return { session: this.strip(next), map: submitted, validation: report };
   }

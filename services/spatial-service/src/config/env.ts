@@ -23,9 +23,13 @@ export interface Config {
   devAuth: boolean;
   eventWebhookUrl: string | undefined;
   eventWebhookToken: string | undefined;
+  /** HMAC-SHA256 secret used to sign webhook bodies. */
+  eventWebhookSecret: string | undefined;
   maxUploadBytes: number;
   walkingSpeedMps: number;
   rateLimitPerMinute: number;
+  /** Failed credential attempts per IP per minute before 429. */
+  authFailureLimitPerMinute: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -38,6 +42,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const devAuth = bool(env.SPATIAL_DEV_AUTH, !production);
   if (production && bool(env.SPATIAL_DEV_AUTH, false)) {
     throw new Error("SPATIAL_DEV_AUTH must not be enabled when NODE_ENV=production");
+  }
+  if (env.SPATIAL_EVENT_WEBHOOK_URL) {
+    const u = new URL(env.SPATIAL_EVENT_WEBHOOK_URL);
+    if (production && u.protocol !== "https:") throw new Error("SPATIAL_EVENT_WEBHOOK_URL must be https in production");
+    if (production && !env.SPATIAL_EVENT_WEBHOOK_SECRET) throw new Error("SPATIAL_EVENT_WEBHOOK_SECRET is required when a webhook URL is set in production");
   }
   if (production && persistence === "memory") {
     throw new Error("SPATIAL_PERSISTENCE=memory is not allowed in production");
@@ -61,8 +70,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     devAuth,
     eventWebhookUrl: env.SPATIAL_EVENT_WEBHOOK_URL || undefined,
     eventWebhookToken: env.SPATIAL_EVENT_WEBHOOK_TOKEN || undefined,
+    eventWebhookSecret: env.SPATIAL_EVENT_WEBHOOK_SECRET || undefined,
     maxUploadBytes: Number(env.SPATIAL_MAX_UPLOAD_BYTES) || 8 * 1024 * 1024,
     walkingSpeedMps: Number(env.SPATIAL_WALKING_SPEED_MPS) || 1.2,
     rateLimitPerMinute: Number(env.SPATIAL_RATE_LIMIT_PER_MINUTE) || 300,
+    authFailureLimitPerMinute: Number(env.SPATIAL_AUTH_FAILURE_LIMIT_PER_MINUTE) || 20,
   };
 }

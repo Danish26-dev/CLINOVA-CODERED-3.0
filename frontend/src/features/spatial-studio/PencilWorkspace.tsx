@@ -4,7 +4,7 @@ import { SpatialApiError, type Floor, type NodeType, type sessionApi } from "../
 import type { CapabilityReport } from "./arCapabilities";
 import { FloorCanvas, type CanvasPlan } from "./FloorCanvas";
 import { QrImage, QrScanner } from "./QrTools";
-import { arToFloor, fromPatch, initialState, localIssues, reduce, toPatch, type ArReference } from "./pencilModel";
+import { arToFloor, floorToAr, fromPatch, initialState, localIssues, reduce, toPatch, type ArReference } from "./pencilModel";
 import { startArSession, type ArController } from "./webxrSession";
 
 type Api = ReturnType<typeof sessionApi>;
@@ -160,14 +160,24 @@ export function PencilWorkspace({ api, hospitalId, buildingId, floor, mapId, cap
 
   // ---- AR ----
   const refreshAr = useCallback((doc = latest.current.s.doc, selected = latest.current.s.selected) => {
-    const ids = doc.nodes.filter((n) => world.current.has(n.id));
+    // With a reference, every saved point on this floor is redrawn from its floor-relative position, so a path
+    // mapped earlier (or on another phone) reappears in the right place after the marker is scanned again.
+    const ref = latest.current.arRef;
+    const ids = doc.nodes.filter((n) => n.floorId === floor.id && (ref || world.current.has(n.id)));
     const index = new Map(ids.map((n, i) => [n.id, i]));
+    const place3d = (n: (typeof ids)[number]) => {
+      if (ref) {
+        const w = floorToAr(ref, n.x, n.y);
+        return { x: w.x, y: ref.worldY ?? -1.4, z: w.z };
+      }
+      return world.current.get(n.id)!;
+    };
     ctl.current?.setScene(
-      ids.map((n) => ({ ...world.current.get(n.id)!, color: n.restricted ? 0xde1110 : n.type === "WAYPOINT" ? 0x255dce : 0x021861, selected: n.id === selected })),
+      ids.map((n) => ({ ...place3d(n), color: n.restricted ? 0xde1110 : n.type === "WAYPOINT" ? 0x255dce : 0x021861, selected: n.id === selected })),
       doc.edges.flatMap((e) => (index.has(e.from) && index.has(e.to) ? [[index.get(e.from)!, index.get(e.to)!] as [number, number]] : [])),
     );
   }, []);
-  useEffect(() => { if (arActive) refreshAr(s.doc, s.selected); }, [s.doc, s.selected, arActive, refreshAr]);
+  useEffect(() => { if (arActive) refreshAr(s.doc, s.selected); }, [s.doc, s.selected, arActive, arRef, refreshAr]);
 
   const startAr = async () => {
     setNote("");
@@ -194,7 +204,7 @@ export function PencilWorkspace({ api, hospitalId, buildingId, floor, mapId, cap
   const useAsOrigin = () => {
     const v = ctl.current?.viewer();
     if (!v) { setNote("Hold the phone steady for a moment so tracking can start, then try again."); return; }
-    setArRef({ floorX: 0, floorY: 0, headingDeg: 0, worldX: v.x, worldZ: v.z, yawRad: v.yawRad, source: "MANUAL_ORIGIN" });
+    setArRef({ floorX: 0, floorY: 0, headingDeg: 0, worldX: v.x, worldZ: v.z, worldY: v.floorY, yawRad: v.yawRad, source: "MANUAL_ORIGIN" });
     setNote("Origin set here, facing north. This is not tied to a physical marker, so the route cannot be re-found later. Add a QR anchor.");
   };
 
@@ -209,7 +219,7 @@ export function PencilWorkspace({ api, hospitalId, buildingId, floor, mapId, cap
       if (arActive) {
         const v = ctl.current?.viewer();
         if (!v) throw new SpatialApiError(0, "no_tracking", "AR tracking has not started yet. Hold steady and try again.");
-        setArRef({ floorX: anchor.transform.x, floorY: anchor.transform.y, headingDeg: anchor.transform.headingDeg, worldX: v.x, worldZ: v.z, yawRad: v.yawRad, source: "QR_ANCHOR" });
+        setArRef({ floorX: anchor.transform.x, floorY: anchor.transform.y, headingDeg: anchor.transform.headingDeg, worldX: v.x, worldZ: v.z, worldY: v.floorY, yawRad: v.yawRad, source: "QR_ANCHOR" });
         setNote(`Reference set from "${anchor.label}". Stand at the marker facing ${Math.round(anchor.transform.headingDeg)}° (clockwise from north) when you scan.`);
       } else {
         dispatch({ t: "addPoint", floorId: floor.id, x: anchor.transform.x, y: anchor.transform.y, type: "WAYPOINT", label: anchor.label, connect: true, accessible, restricted: false, anchorId: anchor.anchorId });
@@ -294,7 +304,7 @@ export function PencilWorkspace({ api, hospitalId, buildingId, floor, mapId, cap
           </div>
         </div>
       )}
-      {arActive && arRef && <p className="mx-3 rounded-xl bg-pure-white/90 p-2 text-[11px]">Reference: {arRef.source === "QR_ANCHOR" ? "QR marker (persistent)" : "temporary origin (not persistent)"}. AR points exist only for this session.</p>}
+      {arActive && arRef && <p className="mx-3 rounded-xl bg-pure-white/90 p-2 text-[11px]">Reference: {arRef.source === "QR_ANCHOR" ? "QR marker (persistent)" : "temporary origin (not persistent)"}. Saved points are redrawn from their floor position. How well they line up depends on how accurately you stood and faced at the marker; no accuracy figure is promised.</p>}
 
       {selectedNode && (
         <div className="m-3 space-y-2 rounded-2xl bg-pure-white p-3 text-xs shadow">

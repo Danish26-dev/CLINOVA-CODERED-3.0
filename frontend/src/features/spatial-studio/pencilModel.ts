@@ -147,6 +147,8 @@ export interface ArReference {
   /** Viewer position and yaw in AR session coordinates at the moment the reference was set. */
   worldX: number;
   worldZ: number;
+  /** Height of the floor in session coordinates when the reference was set (null if no floor hit yet). */
+  worldY?: number | null;
   yawRad: number;
   /** How the reference was obtained. Only QR_ANCHOR ties the route to a physical place. */
   source: "QR_ANCHOR" | "MANUAL_ORIGIN";
@@ -168,4 +170,17 @@ export function arToFloor(ref: ArReference, wx: number, wz: number): { x: number
     x: ref.floorX + right * Math.cos(th) + forward * Math.sin(th),
     y: ref.floorY - right * Math.sin(th) + forward * Math.cos(th),
   };
+}
+
+/** Inverse of arToFloor: where a floor-relative point sits in the current AR session, so saved paths can be redrawn after a re-scan. */
+export function floorToAr(ref: ArReference, fx: number, fy: number): { x: number; z: number } {
+  const th = (ref.headingDeg * Math.PI) / 180;
+  const dx = fx - ref.floorX;
+  const dy = fy - ref.floorY;
+  const right = dx * Math.cos(th) - dy * Math.sin(th);
+  const forward = dx * Math.sin(th) + dy * Math.cos(th);
+  const s = Math.sin(ref.yawRad);
+  const c = Math.cos(ref.yawRad);
+  // Inverse of: forward = -dx*s - dz*c ; right = dx*c - dz*s
+  return { x: ref.worldX + right * c - forward * s, z: ref.worldZ - right * s - forward * c };
 }

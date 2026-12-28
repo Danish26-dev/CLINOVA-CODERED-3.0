@@ -8,7 +8,9 @@
 import * as THREE from "three";
 
 export interface ArPlace { worldX: number; worldY: number; worldZ: number }
-export interface ArViewer { x: number; z: number; yawRad: number }
+/** `floorY` is the height of the last floor hit in session coordinates, or null if no floor was detected yet. */
+export interface ArViewer { x: number; z: number; yawRad: number; floorY: number | null }
+export interface ArDiagnostics { trackingPose: boolean; floorHit: boolean; frames: number }
 export interface ArMarker { x: number; y: number; z: number; color: number; selected?: boolean }
 
 export interface ArController {
@@ -22,6 +24,8 @@ interface Options {
   onPlace: (p: ArPlace) => void;
   onEnd: () => void;
   onStatus: (s: string) => void;
+  /** Called about twice a second. Used by the device diagnostics page. */
+  onDiagnostics?: (d: ArDiagnostics) => void;
 }
 
 type XrNav = { xr?: { requestSession: (mode: string, init: unknown) => Promise<XRSession> } };
@@ -61,6 +65,11 @@ export async function startArSession(opts: Options): Promise<ArController> {
   }
 
   let lastViewer: ArViewer | null = null;
+  let lastFloorY: number | null = null;
+  let frames = 0;
+  let lastDiag = 0;
+  let sawPose = false;
+  let sawFloor = false;
   const euler = new THREE.Euler(0, 0, 0, "YXZ");
   const quat = new THREE.Quaternion();
 
@@ -98,6 +107,8 @@ export async function startArSession(opts: Options): Promise<ArController> {
       if (pose) {
         reticle.visible = true;
         reticle.matrix.fromArray(pose.transform.matrix);
+        lastFloorY = pose.transform.position.y;
+        sawFloor = true;
       }
     } else reticle.visible = false;
     const vp = frame.getViewerPose(refSpace);
@@ -105,7 +116,14 @@ export async function startArSession(opts: Options): Promise<ArController> {
       const o = vp.transform.orientation;
       quat.set(o.x, o.y, o.z, o.w);
       euler.setFromQuaternion(quat, "YXZ");
-      lastViewer = { x: vp.transform.position.x, z: vp.transform.position.z, yawRad: euler.y };
+      lastViewer = { x: vp.transform.position.x, z: vp.transform.position.z, yawRad: euler.y, floorY: lastFloorY };
+      sawPose = true;
+    }
+    frames++;
+    const now = performance.now();
+    if (opts.onDiagnostics && now - lastDiag > 500) {
+      lastDiag = now;
+      opts.onDiagnostics({ trackingPose: sawPose && !!vp, floorHit: sawFloor && reticle.visible, frames });
     }
     renderer.render(scene, camera);
   });

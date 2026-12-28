@@ -50,7 +50,20 @@ export function loadKeys(cfg: Config): KeyRecord[] {
 /** Resolves the caller. Never trusts a hospital id from the request; scope comes from the key or session. */
 export function authenticate(cfg: Config, store: Store) {
   const keys = loadKeys(cfg);
-  return async (req: Request, _res: Response, next: NextFunction) => {
+  // Per-IP failed-credential counter. After MAX_FAILURES bad attempts in a minute the caller is
+  // throttled even if a later attempt would have been valid, which slows key and token guessing.
+  const failures = new Map<string, number[]>();
+  const WINDOW = 60_000;
+  const MAX_FAILURES = cfg.authFailureLimitPerMinute;
+  return async (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || "unknown";
+    const now = Date.now();
+    const recent = (failures.get(ip) ?? []).filter((t) => now - t < WINDOW);
+    if (recent.length >= MAX_FAILURES) {
+      res.setHeader("retry-after", "60");
+      res.status(429).json({ error: { code: "rate_limited", message: "Too many failed authentication attempts. Try again in a minute." } });
+      return;
+    }
     try {
       const mapping = req.header("x-mapping-token");
       if (mapping) {
@@ -66,9 +79,36 @@ export function authenticate(cfg: Config, store: Store) {
       req.principal = { kind: "key", name: rec.name, role: rec.role, hospitalIds: rec.hospitalIds };
       next();
     } catch (e) {
+      if (e instanceof HttpError && e.status === 401) {
+        recent.push(now);
+        failures.set(ip, recent);
+        if (failures.size > 10_000) for (const [k, v] of failures) if (!v.some((t) => now - t < WINDOW)) failures.delete(k);
+      }
       next(e);
     }
   };
+}
+
+/**
+ * Default-deny allowlist for the `service` role (the NAVIX key). It may look up the hospital hierarchy,
+ * published destinations and calculate routes. Everything else, including every write and every read of
+ * graph, session, anchor, asset or version data, is refused regardless of what a handler would allow.
+ */
+const SERVICE_ALLOWED: Array<[string, RegExp]> = [
+  ["GET", /^\/me$/],
+  ["GET", /^\/hospitals\/[^/]+\/buildings$/],
+  ["GET", /^\/buildings\/[^/]+\/floors$/],
+  ["GET", /^\/destinations$/],
+  ["POST", /^\/routes\/calculate$/],
+  ["GET", /^\/events$/],
+];
+
+export function restrictServiceRole(req: Request, _res: Response, next: NextFunction) {
+  const p = req.principal;
+  if (p && p.kind === "key" && p.role === "service" && !SERVICE_ALLOWED.some(([m, re]) => m === req.method && re.test(req.path))) {
+    return next(forbidden("This key is limited to routing and destination lookup."));
+  }
+  next();
 }
 
 export async function resolveSession(store: Store, token: string): Promise<Principal> {
