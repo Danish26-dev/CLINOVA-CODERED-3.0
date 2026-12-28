@@ -14,6 +14,12 @@
 # ---- Stage 1: build the frontend ----
 FROM node:22-alpine AS frontend-build
 WORKDIR /app/frontend
+# Public base URL of the separate spatial service, used by Spatial Studio in
+# the browser. This is an address, not a credential: Studio operators enter
+# their own key, and SPATIAL_SERVICE_KEY (NAVIX) is backend-only and must
+# never be given a VITE_ name.
+ARG VITE_SPATIAL_API_URL=https://clinova-spatial-service-501587788016.asia-south1.run.app
+ENV VITE_SPATIAL_API_URL=$VITE_SPATIAL_API_URL
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ .
