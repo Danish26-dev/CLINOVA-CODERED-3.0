@@ -74,14 +74,21 @@ function shell(callId: string, hospitalId: string): LiveCallSession {
   };
 }
 
+/** Firestore only has the fields that events have written so far — a call
+ *  that has just started has no transcript or toolActivity yet. Fill the
+ *  defaults the UI relies on. */
+function normalize(s: LiveCallSession): LiveCallSession {
+  return { ...s, transcript: Array.isArray(s.transcript) ? s.transcript : [], toolActivity: Array.isArray(s.toolActivity) ? s.toolActivity : [] };
+}
+
 function clean<T extends object>(patch: T): Partial<T> {
   return Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
 function upsert(sessions: LiveCallSession[], callId: string, hospitalId: string, patch: Partial<LiveCallSession>): LiveCallSession[] {
   const existing = sessions.find((s) => s.callId === callId);
-  if (!existing) return [{ ...shell(callId, hospitalId), ...clean(patch) }, ...sessions];
-  return sessions.map((s) => (s.callId === callId ? { ...s, ...clean(patch) } : s));
+  if (!existing) return [normalize({ ...shell(callId, hospitalId), ...clean(patch) }), ...sessions];
+  return sessions.map((s) => (s.callId === callId ? normalize({ ...s, ...clean(patch) }) : s));
 }
 
 export const useLiveCallStore = create<LiveCallState>((set, get) => {
@@ -114,8 +121,8 @@ export const useLiveCallStore = create<LiveCallState>((set, get) => {
       const hospitalId = get().hospitalId;
       const [recent, active, escalations] = await Promise.all([fetchRecentCalls(hospitalId, 25), fetchActiveCalls(hospitalId), fetchEscalations(hospitalId)]);
       const byId = new Map<string, LiveCallSession>();
-      recent.sessions.forEach((s) => byId.set(s.callId, s));
-      active.forEach((s) => byId.set(s.callId, s)); // active list is the freshest
+      recent.sessions.forEach((s) => byId.set(s.callId, normalize(s)));
+      active.forEach((s) => byId.set(s.callId, normalize(s))); // active list is the freshest
       set({ sessions: Array.from(byId.values()), escalations, historyCursor: recent.nextCursor, hasLoadedOnce: true, lastSyncAt: new Date().toISOString() });
       const selected = get().selectedCallId;
       if (selected) {
@@ -129,7 +136,7 @@ export const useLiveCallStore = create<LiveCallState>((set, get) => {
       if (!cursor) return;
       const page = await fetchRecentCalls(get().hospitalId, 25, cursor);
       const known = new Set(get().sessions.map((s) => s.callId));
-      set({ sessions: [...get().sessions, ...page.sessions.filter((s) => !known.has(s.callId))], historyCursor: page.nextCursor });
+      set({ sessions: [...get().sessions, ...page.sessions.filter((s) => !known.has(s.callId)).map(normalize)], historyCursor: page.nextCursor });
     },
 
     selectCall: async (callId) => {

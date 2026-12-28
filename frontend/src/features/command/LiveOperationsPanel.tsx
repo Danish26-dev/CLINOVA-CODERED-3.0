@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
 import { PhoneIncoming, Radio, Wrench, AlertTriangle, CheckCircle2, Clock, Wifi, WifiOff, ChevronRight, Loader2, XCircle } from "lucide-react";
 import { useLiveCallStore } from "../../store/useLiveCallStore";
 import type { LiveCallSession, LiveEscalation, JourneyStage } from "../../services/callsApi";
@@ -54,6 +54,17 @@ function useElapsed(startedAt: string | null, active: boolean): number {
   return Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1000));
 }
 
+/** A call is live only while it's ringing/in progress AND started recently.
+ *  A call whose end event never arrived (e.g. an old test) stays in history
+ *  instead of showing as "incoming" forever. Matches the backend's
+ *  /api/calls/active staleness window. */
+const LIVE_WINDOW_MS = 2 * 60 * 60 * 1000;
+function isLive(s: LiveCallSession): boolean {
+  if (s.status !== "ringing" && s.status !== "in-progress") return false;
+  if (!s.startedAt) return true;
+  return Date.now() - new Date(s.startedAt).getTime() < LIVE_WINDOW_MS;
+}
+
 function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return "—";
   const m = Math.floor(seconds / 60);
@@ -65,7 +76,39 @@ function toolLabel(name: string): string {
   return name.replace(/_/g, " ");
 }
 
+/** Keeps a rendering error in the live panel from blanking the whole app
+ *  (React unmounts the entire tree on an uncaught render error). */
+class LivePanelBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error) {
+    console.error("[live-panel] render error:", error);
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="rounded-2xl border border-bright-red/30 bg-pure-white p-6 text-sm text-body-text">
+        <p className="font-semibold text-bright-red">The live panel hit an error while rendering.</p>
+        <p className="mt-1 text-xs text-secondary-text">{this.state.error.message}</p>
+        <button onClick={() => this.setState({ error: null })} className="mt-3 rounded-lg bg-cobalt-blue px-3 py-1.5 text-xs font-semibold text-pure-white">
+          Try again
+        </button>
+      </div>
+    );
+  }
+}
+
 export function LiveOperationsPanel() {
+  return (
+    <LivePanelBoundary>
+      <LiveOperationsPanelInner />
+    </LivePanelBoundary>
+  );
+}
+
+function LiveOperationsPanelInner() {
   const {
     sessions,
     escalations,
@@ -86,14 +129,8 @@ export function LiveOperationsPanel() {
     initialize();
   }, [initialize]);
 
-  const active = useMemo(
-    () => sessions.filter((s) => s.status === "ringing" || s.status === "in-progress").sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")),
-    [sessions]
-  );
-  const history = useMemo(
-    () => sessions.filter((s) => s.status === "completed" || s.status === "failed" || s.status === "unknown").sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")),
-    [sessions]
-  );
+  const active = useMemo(() => sessions.filter(isLive).sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")), [sessions]);
+  const history = useMemo(() => sessions.filter((s) => !isLive(s)).sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "")), [sessions]);
   const openEscalations = escalations.filter((e) => e.status !== "resolved");
 
   // Auto-focus the newest live call if nothing is selected.
