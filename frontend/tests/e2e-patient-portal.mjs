@@ -96,7 +96,24 @@ try {
   const checkedIn = await has(p, "You're checked in", 20000);
   check("checked in for Gynaecology", checkedIn && await has(p, "Gynaecology"), checkedIn ? "" : (await p.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 300));
   await click(p, "Back to my CLINOVA");
-  check("patient app shows the live visit", await has(p, "You're checked in for Gynaecology") && await has(p, "Continue my hospital visit"));
+  check("patient app shows the live visit", await has(p, "You're checked in for Gynaecology") && await has(p, "Continue my visit (Gynaecology)"));
+  // Already checked in: a new visit must still have ARRIVA list every booking.
+  await click(p, "Check in for another booking");
+  check("already checked in: ARRIVA still asks which booking, listing both", await has(p, "Which one are you here for now?") && await has(p, "Orthopaedics") && await has(p, "Gynaecology"));
+  await waitChoice(p, "Orthopaedics");
+  await choose(p, "Orthopaedics");
+  await waitChoice(p, "A");
+  await choose(p, "A");
+  check("re-checked in for Orthopaedics", await has(p, "You're checked in") && await has(p, "Orthopaedics"));
+  check("visit screen lists the other booking + 'ask ARRIVA again'", await has(p, "Your other booking on this number") && await has(p, "Ask ARRIVA again"));
+  await click(p, "Ask ARRIVA again");
+  check("'Ask ARRIVA again' brings back the booking question", await has(p, "Which one are you here for now?"));
+  await click(p, "Back to my CLINOVA");
+  if (!(await has(p, "Hi, Asha", 5000))) await p.goto(`${APP}/patient/home`, { waitUntil: "domcontentloaded" });
+  await click(p, "Continue my visit");
+  check("'Continue my visit' resumes without asking again", await has(p, "You're checked in"));
+  await click(p, "Back to my CLINOVA");
+  await has(p, "Hi, Asha", 10000);
   await p.goto(`${APP}/patient/journey`, { waitUntil: "domcontentloaded" });
   check("Journey tab: ARRIVA is with the patient", await has(p, "with you now"));
   await p.screenshot({ path: `${SHOTS}/portal-3-journey.png`, fullPage: true });

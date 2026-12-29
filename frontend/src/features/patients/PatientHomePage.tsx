@@ -34,12 +34,20 @@ export function PatientHomePage() {
         ) : (
           <p className="mt-2 text-xs text-cool-grey">Your AirGents meet you at the hospital: ARRIVA checks you in, then NAVIX, CONSULTA, SERVIX and CONTINUA guide you.</p>
         )}
+        {j?.checkedIn && (
+          <button
+            onClick={() => navigate(startHospitalVisit(me, { resume: true }))}
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-pure-white py-3 text-sm font-semibold text-midnight-navy"
+          >
+            <MapPin size={16} /> Continue my visit{onVisit ? ` (${onVisit.department})` : ""}
+          </button>
+        )}
         <button
           disabled={upcoming.length === 0}
           onClick={() => navigate(startHospitalVisit(me))}
-          className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-pure-white py-3 text-sm font-semibold text-midnight-navy disabled:opacity-50"
+          className={`flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-semibold disabled:opacity-50 ${j?.checkedIn ? "mt-2 border border-pure-white/40 text-pure-white" : "mt-4 bg-pure-white text-midnight-navy"}`}
         >
-          <MapPin size={16} /> {j?.checkedIn ? "Continue my hospital visit" : "I'm at the hospital: check in with ARRIVA"}
+          <MapPin size={16} /> {j?.checkedIn ? "Check in for another booking" : `I'm at the hospital: check in with ARRIVA${upcoming.length > 1 ? ` (${upcoming.length} bookings)` : ""}`}
         </button>
       </div>
 

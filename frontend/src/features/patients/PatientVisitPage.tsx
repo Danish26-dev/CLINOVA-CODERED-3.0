@@ -25,12 +25,17 @@ export function PatientVisitPage() {
         <li className="flex gap-2"><MapPin size={16} className="mt-0.5 shrink-0 text-cobalt-blue" /> Go to the entrance, where ARRIVA's photo was taken.</li>
         <li className="flex gap-2"><Camera size={16} className="mt-0.5 shrink-0 text-cobalt-blue" /> After check-in, open the camera and follow the line (walk or use the joystick).</li>
       </ol>
+      {me.journey?.checkedIn && (
+        <button onClick={() => navigate(startHospitalVisit(me, { resume: true }))} className="mt-6 w-full rounded-2xl bg-cobalt-blue py-4 text-sm font-semibold text-pure-white">
+          Continue my current visit
+        </button>
+      )}
       <button
         disabled={upcoming.length === 0}
         onClick={() => navigate(startHospitalVisit(me))}
-        className="mt-6 w-full rounded-2xl bg-cobalt-blue py-4 text-sm font-semibold text-pure-white disabled:opacity-50"
+        className={`w-full rounded-2xl py-4 text-sm font-semibold disabled:opacity-50 ${me.journey?.checkedIn ? "mt-2 border border-cobalt-blue text-cobalt-blue" : "mt-6 bg-cobalt-blue text-pure-white"}`}
       >
-        {me.journey?.checkedIn ? "Continue my hospital visit" : "Check in with ARRIVA"}
+        {me.journey?.checkedIn ? "Check in for another booking" : `Check in with ARRIVA${upcoming.length > 1 ? ` (${upcoming.length} bookings)` : ""}`}
       </button>
       {upcoming.length === 0 && <p className="mt-2 text-center text-xs text-secondary-text">You need an upcoming appointment. Call CLINOVA Reception to book.</p>}
     </div>

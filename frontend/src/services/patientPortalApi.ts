@@ -88,13 +88,18 @@ export function usePatientPortal(onExpired: () => void) {
 
 /** Hand the patient over to the AirGent visit app: ARRIVA opens straight on
  *  "which booking are you here for?" with this patient's bookings. */
-export function startHospitalVisit(me: PortalMe): string {
+export function startHospitalVisit(me: PortalMe, opts: { resume?: boolean } = {}): string {
   const h = me.hospital.hospitalId;
   const key = `clinova-visit-${h}`;
+  // Always the latest bookings, so ARRIVA lists every one on this number.
   localStorage.setItem(`${key}-bookings`, JSON.stringify({ last4: me.patient.last4, bookings: me.visitBookings }));
-  localStorage.setItem(`${key}-autostart`, "1");
   localStorage.setItem(`${key}-from-portal`, "1");
-  // A stored visit from another check-in on this phone must not be resumed.
-  if (!me.journey?.checkedIn) localStorage.removeItem(key);
+  if (opts.resume && me.journey?.checkedIn) {
+    localStorage.removeItem(`${key}-autostart`);
+  } else {
+    // A new visit: ARRIVA asks which booking, even if an older check-in exists on this phone.
+    localStorage.removeItem(key);
+    localStorage.setItem(`${key}-autostart`, "1");
+  }
   return `/app/visit/${encodeURIComponent(h)}`;
 }

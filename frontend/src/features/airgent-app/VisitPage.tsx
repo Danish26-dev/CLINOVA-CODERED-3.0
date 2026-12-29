@@ -305,7 +305,9 @@ export function VisitPage() {
   };
 
   // ---------------- conversation hooks ----------------
-  const otherBooking = bookings.find((b) => b.reference !== visit?.booking?.reference) ?? null;
+  const otherBookings = bookings.filter((b) => b.reference !== visit?.booking?.reference);
+  // CONTINUA offers the next one (soonest first).
+  const otherBooking = otherBookings[0] ?? null;
 
   const ctxFor = (): VisitContext => {
     const dep = visit?.deployment ?? null;
@@ -528,12 +530,23 @@ export function VisitPage() {
           </ul>
         </>
       )}
-      {otherBooking && last4 && (
+      {otherBookings.length > 0 && last4 && (
         <div className="mt-4 rounded-2xl bg-pure-white/10 p-3">
-          <p className="text-xs text-pure-white/60">Your other booking on this number</p>
-          <button disabled={busy} onClick={() => switchTo(otherBooking.appointmentId)} className="mt-2 flex w-full items-center justify-between rounded-xl bg-pure-white/15 px-3 py-3 text-left text-sm font-semibold disabled:opacity-50">
-            <span>{otherBooking.department} · {otherBooking.date} {otherBooking.time}</span>
-            <span className="text-xs">Show this path <ArrowRight size={12} className="inline" /></span>
+          <p className="text-xs text-pure-white/60">{otherBookings.length === 1 ? "Your other booking on this number" : `Your other ${otherBookings.length} bookings on this number`}</p>
+          {otherBookings.map((b) => (
+            <button key={b.appointmentId} disabled={busy} onClick={() => switchTo(b.appointmentId)} className="mt-2 flex w-full items-center justify-between rounded-xl bg-pure-white/15 px-3 py-3 text-left text-sm font-semibold disabled:opacity-50">
+              <span>{b.department} · {b.date} {b.time}</span>
+              <span className="text-xs">Show this path <ArrowRight size={12} className="inline" /></span>
+            </button>
+          ))}
+          <button
+            onClick={() => {
+              pickedRef.current = null;
+              setStep("pick");
+            }}
+            className="mt-2 w-full text-xs text-pure-white/70 underline"
+          >
+            Ask ARRIVA again which booking I'm here for
           </button>
         </div>
       )}

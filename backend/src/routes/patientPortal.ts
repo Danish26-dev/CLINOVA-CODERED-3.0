@@ -23,6 +23,7 @@ import type { Appointment, Patient, PatientJourney } from "../types/domain.js";
 export const patientPortalRouter = Router();
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CHECK_IN_TTL_MS = 12 * 60 * 60 * 1000;
 const SESSIONS = "patient_sessions";
 const MAX_FAILS = 5;
 const LOCK_MS = 15 * 60 * 1000;
@@ -144,7 +145,8 @@ function visitView(j: PatientJourney) {
   const thisVisit = lastCheckIn >= 0 ? timeline.slice(lastCheckIn) : [];
   const met = AGENTS.filter((a) => thisVisit.some((t) => t.agent === a && (t.action === "patient-within-radius" || t.action === "checked-in")));
   return {
-    checkedIn: j.arrival?.status === "CONFIRMED" && lastCheckIn >= 0,
+    // A check-in belongs to one visit: older than 12 hours (yesterday's, a rehearsal) doesn't count.
+    checkedIn: j.arrival?.status === "CONFIRMED" && lastCheckIn >= 0 && Date.now() - Date.parse(j.arrival?.confirmedAt ?? timeline[lastCheckIn]?.at ?? "") < CHECK_IN_TTL_MS,
     appointmentId: j.appointmentId ?? null,
     currentStage: j.currentStage,
     activeAgent: j.activeAgent ?? null,
