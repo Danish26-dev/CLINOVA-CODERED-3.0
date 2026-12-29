@@ -138,7 +138,17 @@ try {
   });
   // Answer whatever the AirGent asks: the right time for CONSULTA, otherwise the first choice
   // (or the "show path" choice when `switchPath`).
+  let stableChecked = false;
+  const choiceLabels = () => pt.evaluate(() => [...document.querySelectorAll("[data-choice]")].map((b) => b.dataset.choice).join("|"));
   const answerAll = async (time, switchPath = false) => {
+    // CONSULTA's time options must not reshuffle while the question is showing.
+    if (!stableChecked && (await pt.evaluate(() => document.body.innerText.includes("what time is your appointment")))) {
+      stableChecked = true;
+      const before = await choiceLabels();
+      await sleep(2000);
+      const after = await choiceLabels();
+      check("CONSULTA's time options stay put while asking", before === after && before.split("|").length === 3, `${before} / ${after}`);
+    }
     for (let i = 0; i < 30; i++) {
       const picked = await pt.evaluate((t, sw) => {
         const bs = [...document.querySelectorAll("[data-choice]")].filter((b) => !b.disabled);

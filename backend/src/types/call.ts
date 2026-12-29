@@ -50,6 +50,9 @@ export interface CallSessionRecord {
   escalationStatus?: "none" | "open" | "acknowledged" | "resolved";
   /** Set once CLINOVA Guard has raised an emergency escalation for this call. */
   guardTriggered?: boolean;
+  /** Emergency transfer to the hospital escalation number (masked). */
+  transferStatus?: "requested" | "failed";
+  transferredTo?: string | null;
   summaryStatus?: "pending" | "completed" | "failed";
   intelligence?: Record<string, unknown> | null;
   toolActivity?: ToolActivity[];

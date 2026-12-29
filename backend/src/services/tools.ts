@@ -373,10 +373,14 @@ async function escalateToStaff(ctx: ToolContext, raw: unknown): Promise<ToolOutc
   // never overwritten), so the deployment's verified contact is a fallback.
   const contact = hospital?.escalationContact || process.env.HOSPITAL_ESCALATION_CONTACT || null;
   const contactLine = contact ? ` If it's urgent, you can also reach the hospital directly at ${contact}.` : "";
+  const transferring = !!contact && (args.urgency === "emergency" || args.urgency === "high");
   return {
     ok: true,
     patientId: patient?.patientId ?? null,
-    message: `I've alerted the hospital staff (${args.urgency} priority) and they have your details.${contactLine}`,
+    // For urgent escalations the server transfers the live call to the hospital's escalation number.
+    message: transferring
+      ? `Hospital staff have been alerted (${args.urgency} priority). The call is now being connected to the hospital's emergency desk: tell the caller in one short sentence to stay on the line, and say nothing else.`
+      : `I've alerted the hospital staff (${args.urgency} priority) and they have your details.${contactLine}`,
     data: { escalationId: escalation.escalationId },
   };
 }

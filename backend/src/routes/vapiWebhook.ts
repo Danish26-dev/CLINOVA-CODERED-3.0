@@ -16,6 +16,7 @@ import { findPatientByPhone, getStoredToolResult, storeToolResult, writeAuditLog
 import { executeTool } from "../services/tools.js";
 import { runGuardCheck } from "../services/guard.js";
 import { runPostCallIntelligence } from "../services/postCall.js";
+import { rememberControlUrl, transferToEscalation } from "../services/callTransfer.js";
 
 export const vapiWebhookRouter = Router();
 
@@ -104,6 +105,7 @@ export function registerVapiWebhookRoute(): void {
     }
 
     const hospitalId = resolveHospitalId(message.call?.assistantId, message.call?.phoneNumberId);
+    rememberControlUrl(callId, message.call?.monitor?.controlUrl);
 
     try {
       await recordCallEvent({ eventId: deriveEventId(callId, message), callId, hospitalId, type: message.type, payloadSummary: summarisePayload(message) });
@@ -256,7 +258,11 @@ async function handleTranscript(callId: string, hospitalId: string, message: Vap
     const session = await ensureCallerContext(callId, hospitalId, message);
     if (!session?.guardTriggered) {
       const flagged = await runGuardCheck({ hospitalId, callId, patientId: session?.patientId ?? null, text: message.transcript });
-      if (flagged) await upsertCallSession(callId, { escalationStatus: "open", guardTriggered: true });
+      if (flagged) {
+        await upsertCallSession(callId, { escalationStatus: "open", guardTriggered: true });
+        // Emergency language: connect the caller to the hospital's escalation number now.
+        await transferToEscalation({ callId, hospitalId, trigger: "guard", urgency: "emergency" });
+      }
     }
   }
 }
@@ -303,7 +309,12 @@ async function handleToolCalls(callId: string, hospitalId: string, message: Vapi
     await storeToolResult({ toolCallId: call.id, callId, hospitalId, toolName: name, ok: outcome.ok, output: outcome.message });
     await recordToolActivity(callId, { toolCallId: call.id, toolName: name, status: outcome.ok ? "completed" : "failed", resultSummary: outcome.message, timestamp: new Date().toISOString() });
     if (outcome.patientId && !session?.patientId) await upsertCallSession(callId, { patientId: outcome.patientId });
-    if (name === "escalate_to_staff" && outcome.ok) await upsertCallSession(callId, { escalationStatus: "open" });
+    if (name === "escalate_to_staff" && outcome.ok) {
+      await upsertCallSession(callId, { escalationStatus: "open" });
+      const urgency = String((parseArgs(call.function?.arguments) as { urgency?: string }).urgency ?? "");
+      // Urgent escalations are handed to a person: transfer the live call (after this reply is sent).
+      if (urgency === "emergency" || urgency === "high") setTimeout(() => void transferToEscalation({ callId, hospitalId, trigger: "escalate_to_staff", urgency }).catch((e) => console.error("[transfer]", e)), 300);
+    }
 
     await writeAuditLog({ hospitalId, actor: `vapi-tool:${name}`, action: outcome.ok ? "tool-executed" : "tool-failed", entityType: "call", entityId: callId, metadata: { toolCallId: call.id } });
     broadcast("clinova:tool:completed", callId, hospitalId, { toolCallId: call.id, toolName: name, ok: outcome.ok, result: outcome.message });

@@ -15,7 +15,7 @@ const VOICE_KEY = "clinova-voice-answers";
  */
 export function AgentDialog({
   agent,
-  turns,
+  turns: turnsProp,
   onAnswer,
   onAction,
   onDone,
@@ -31,7 +31,10 @@ export function AgentDialog({
   /** Laptop simulation: no speech, picks the expected answer by itself. */
   auto?: boolean;
 }) {
-  const [turnId, setTurnId] = useState(turns[0]?.id ?? "");
+  // Freeze the script when the agent starts talking: the parent re-renders
+  // several times a second, and a rebuilt script would reshuffle the choices.
+  const [turns] = useState(() => turnsProp);
+  const [turnId, setTurnId] = useState(turnsProp[0]?.id ?? "");
   const [text, setText] = useState("");
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
