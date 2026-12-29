@@ -40,9 +40,7 @@ export function speak(text: string): void {
   try {
     if (!("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 1;
-    u.pitch = 1.1;
+    const u = utterance(text);
     window.speechSynthesis.speak(u);
   } catch {
     /* speech unavailable */
@@ -92,9 +90,7 @@ export function speakAsync(text: string): Promise<void> {
     try {
       if (!("speechSynthesis" in window)) return;
       window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1;
-      u.pitch = 1.1;
+      const u = utterance(text);
       u.onend = u.onerror = () => {
         clearTimeout(fallback);
         resolve();
@@ -182,4 +178,62 @@ export function listenOnce(timeoutMs = 7000): { result: Promise<string[]>; cance
       }
     },
   };
+}
+
+// ---------------------------------------------------------------------
+// Speech: say AirGent names as words ("Arriva", not "A-R-R-I-V-A") and
+// use the most natural voice the phone has (Indian English first).
+// ---------------------------------------------------------------------
+const SAY_AS: Array<[RegExp, string]> = [
+  [/\bARRIVA\b/g, "Arreeva"],
+  [/\bNAVIX\b/g, "Navix"],
+  [/\bCONSULTA\b/g, "Consulta"],
+  [/\bSERVIX\b/g, "Servix"],
+  [/\bCONTINUA\b/g, "Continua"],
+  [/\bCLINOVA\b/g, "Clinova"],
+  [/\bAirGents\b/g, "air agents"],
+  [/\bAirGent\b/g, "air agent"],
+  [/\bOB-?GYN\b/gi, "O B G Y N"],
+  [/\b0?(\d{1,2}):00\b/g, "$1 o'clock"],
+  [/\b0(\d):(\d\d)\b/g, "$1:$2"],
+  [/ · /g, ", "],
+];
+
+export function pronounce(text: string): string {
+  let out = text;
+  for (const [re, to] of SAY_AS) out = out.replace(re, to);
+  // Any other word in capitals (4+ letters) is a name, not an acronym.
+  return out.replace(/\b[A-Z]{4,}\b/g, (w) => w.charAt(0) + w.slice(1).toLowerCase());
+}
+
+let chosenVoice: SpeechSynthesisVoice | null | undefined;
+function bestVoice(): SpeechSynthesisVoice | null {
+  if (chosenVoice !== undefined && chosenVoice !== null) return chosenVoice;
+  const voices = window.speechSynthesis?.getVoices?.() ?? [];
+  if (!voices.length) return null; // not loaded yet: try again next time
+  const score = (v: SpeechSynthesisVoice) =>
+    (v.lang === "en-IN" ? 40 : v.lang.startsWith("en-GB") ? 25 : v.lang.startsWith("en") ? 15 : 0) +
+    (/google|natural|neural|enhanced/i.test(v.name) ? 10 : 0) +
+    (v.localService ? 2 : 0);
+  chosenVoice = [...voices].sort((a, b) => score(b) - score(a))[0] ?? null;
+  return chosenVoice;
+}
+if (typeof window !== "undefined" && "speechSynthesis" in window) {
+  window.speechSynthesis.getVoices();
+  window.speechSynthesis.addEventListener?.("voiceschanged", () => {
+    chosenVoice = undefined;
+    bestVoice();
+  });
+}
+
+function utterance(text: string): SpeechSynthesisUtterance {
+  const u = new SpeechSynthesisUtterance(pronounce(text));
+  const v = bestVoice();
+  if (v) {
+    u.voice = v;
+    u.lang = v.lang;
+  } else u.lang = "en-IN";
+  u.rate = 0.95;
+  u.pitch = 1.05;
+  return u;
 }

@@ -29,7 +29,7 @@ const choose = (page, label) => page.evaluate((l) => { const b = [...document.qu
 const waitChoice = (page, label) => page.waitForFunction((l) => [...document.querySelectorAll("[data-choice]")].some((x) => x.dataset.choice.startsWith(l) && !x.disabled), { timeout: 20000, polling: 150 }, label).then(() => true, () => false);
 const quietVoice = (page) => page.evaluateOnNewDocument(() => {
   if (window.speechSynthesis) {
-    window.speechSynthesis.speak = (u) => setTimeout(() => u.onend?.(new Event("end")), 30);
+    window.speechSynthesis.speak = (u) => { (window.__spoken ??= []).push(u.text); setTimeout(() => u.onend?.(new Event("end")), 30); };
     window.speechSynthesis.cancel = () => undefined;
   }
   for (const k of ["SpeechRecognition", "webkitSpeechRecognition"]) Object.defineProperty(window, k, { value: undefined, configurable: true });
@@ -37,6 +37,19 @@ const quietVoice = (page) => page.evaluateOnNewDocument(() => {
 const face = (page, heading) => page.evaluate((h) => {
   for (let i = 0; i < 15; i++) window.dispatchEvent(Object.assign(new Event("deviceorientationabsolute"), { alpha: (360 - h) % 360, beta: 90, gamma: 0, absolute: true }));
 }, heading);
+
+// On-screen compass: tap the ±90° buttons until the dial shows `deg`.
+const turnTo = async (page, deg) => {
+  for (let i = 0; i < 10; i++) {
+    const cur = await page.evaluate(() => { const m = document.body.innerText.match(/(\d+)° · on-screen/); return m ? Number(m[1]) : null; });
+    if (cur === deg) return true;
+    if (cur === null) { await sleep(250); continue; }
+    const diff = ((deg - cur + 540) % 360) - 180;
+    await page.click(`[aria-label="${diff > 0 ? "Turn right 90°" : "Turn left 90°"}"]`).catch(() => undefined);
+    await sleep(150);
+  }
+  return false;
+};
 
 // ---- 1. two bookings by phone ----
 const run = Date.now();
@@ -79,7 +92,7 @@ try {
   await has(op, "1/5 agents");
   const opSteps = async (n) => { for (let i = 0; i < n; i++) { await click(op, "+1 step"); await sleep(50); } };
   await face(op, 0); await opSteps(12); await click(op, "Place NAVIX");
-  await face(op, 90); await sleep(150); await face(op, 90);
+  check("operator turns with the on-screen compass", await turnTo(op, 90));
   await opSteps(12); await click(op, "Place CONSULTA");
   await opSteps(12); await click(op, "Place SERVIX");
   await opSteps(12); await click(op, "Place CONTINUA");
@@ -139,7 +152,8 @@ try {
     }
   };
   const walk = async (heading, steps, time, switchPath) => {
-    await face(pt, heading);
+    await answerAll(time, switchPath);
+    await turnTo(pt, heading);
     for (let i = 0; i < steps; i++) {
       await answerAll(time, switchPath);
       await click(pt, "+1 step");
@@ -153,6 +167,9 @@ try {
   await pt.waitForFunction(() => { const v = document.querySelector("video"); return !!v && v.readyState >= 2; }, { timeout: 20000 }).catch(() => undefined);
   await face(pt, 0);
   check("ARRIVA talks first at the start", await has(pt, "Shall we start?", 10000));
+  const spoken = await pt.evaluate(() => window.__spoken ?? []);
+  check("agent names are spoken as words, not letters", spoken.some((t) => t.includes("I'm Arreeva")) && !spoken.some((t) => /\b(ARRIVA|NAVIX|CONSULTA|SERVIX|CONTINUA)\b/.test(t)), spoken.slice(-1)[0]?.slice(0, 80));
+  check("on-screen compass starts along the path", await pt.evaluate(() => /\d+° · on-screen/.test(document.body.innerText)));
   await pt.screenshot({ path: `${SHOTS}/demo-2-arriva-talking.png` });
   await answerAll(times.Orthopaedics);
   await walk(0, 12, times.Orthopaedics);
@@ -173,7 +190,8 @@ try {
   check("ARRIVA talks first on the Gynaecology path", await has(pt, "lit your path to Gynaecology", 15000));
   await answerAll(times.Gynaecology);
   const joystick = async (heading, seconds) => {
-    await face(pt, heading);
+    await answerAll(times.Gynaecology);
+    await turnTo(pt, heading);
     const box = await (await pt.$('[aria-label="Move joystick"]')).boundingBox();
     await pt.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await pt.mouse.down();

@@ -12,6 +12,7 @@ import { enableNotifications, gpsDistanceM, notificationsState, notify, setupPwa
 import { Shell } from "./DeployPage";
 import { startWalk, type WalkRuntime, type WalkStatus } from "./walkMode";
 import { Joystick } from "./Joystick";
+import { CompassDial } from "./CompassDial";
 
 const NOTIFY: Record<AirGent, string> = {
   ARRIVA: "Welcome! I'm right here at the entrance.",
@@ -379,6 +380,11 @@ export function VisitPage() {
             <p className="mt-1 text-center text-[10px] text-pure-white/70">Move</p>
           </div>
         )}
+        {compass && (
+          <div className="fixed left-3 z-10" style={{ top: "290px" }}>
+            <CompassDial sensorHeading={walkInfo?.manualHeading ? null : walkInfo?.heading ?? null} onChange={(d) => walkRef.current?.setHeading(d)} initial={startBearing(visit?.deployment ?? null)} size={talking ? 76 : 100} />
+          </div>
+        )}
         <div className="relative z-10 space-y-2">
           {!talking && compass && walkInfo && (
             <p className="mx-auto w-fit rounded-full bg-black/55 px-3 py-1 text-[10px] text-pure-white/70">
@@ -536,6 +542,16 @@ export function VisitPage() {
       {fromPortal && <a href="/patient/home" className="mt-3 block text-center text-xs text-pure-white/70 underline">Back to my CLINOVA</a>}
     </Shell>
   );
+}
+
+/** Direction (deg from north) of the path's first leg, so the line starts straight ahead. */
+function startBearing(dep: Deployment | null): number | null {
+  const p = dep?.path;
+  if (!p || p.length < 2) return null;
+  const a = p[0];
+  const b = p.find((q) => Math.hypot(q[0] - a[0], q[2] - a[2]) >= 2) ?? p[p.length - 1];
+  const deg = (Math.atan2(b[0] - a[0], -(b[2] - a[2])) * 180) / Math.PI;
+  return Math.round((deg + 360) % 360);
 }
 
 function Card({ children }: { children: ReactNode }) {

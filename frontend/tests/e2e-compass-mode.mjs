@@ -49,6 +49,8 @@ const errors = [];
 try {
   const created = await (await fetch(`${API}/api/airgent-deployments`, { method: "POST" })).json();
   const op = await browser.newPage();
+  // This test drives the phone's compass sensor, so switch the on-screen compass off.
+  await op.evaluateOnNewDocument(() => { try { localStorage.setItem("clinova-manual-compass", "off"); } catch { /* about:blank */ } });
   op.on("pageerror", (e) => errors.push(`operator: ${e.message}`));
   await op.setViewport({ width: 390, height: 844, isMobile: true });
   await op.goto(`${APP}${created.path}`, { waitUntil: "domcontentloaded", timeout: 60000 });

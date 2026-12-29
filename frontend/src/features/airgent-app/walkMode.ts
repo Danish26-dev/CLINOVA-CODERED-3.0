@@ -33,6 +33,8 @@ export interface WalkStatus {
   compass: "absolute" | "relative" | "none";
   motion: boolean;
   heading: number | null;
+  /** True when the on-screen compass sets the direction instead of the phone's sensor. */
+  manualHeading: boolean;
   error: string | null;
 }
 
@@ -43,6 +45,8 @@ export interface WalkRuntime {
   setJoystick(x: number, y: number): void;
   /** Manual step (button) for when step detection misses. */
   addStep(): void;
+  /** On-screen compass: set the facing direction in degrees (0 = north), or null for the phone's sensor. */
+  setHeading(deg: number | null): void;
   /** Make the current spot the origin (ARRIVA). */
   reset(): void;
   end(): void;
@@ -71,7 +75,8 @@ export async function startWalk(opts: {
   onFrame: (rt: WalkRuntime, pos: { x: number; z: number }) => void;
   onEnd: () => void;
 }): Promise<WalkRuntime> {
-  const status: WalkStatus = { steps: 0, camera: false, compass: "none", motion: false, heading: null, error: null };
+  const status: WalkStatus = { steps: 0, camera: false, compass: "none", motion: false, heading: null, manualHeading: false, error: null };
+  let manual: number | null = null;
   const pos = { x: 0, z: 0 };
   let hx = 0, hy = 0; // smoothed heading as a unit vector
   let ended = false;
@@ -106,7 +111,7 @@ export async function startWalk(opts: {
       hx = Math.sin(h);
       hy = Math.cos(h);
     }
-    status.heading = ((Math.atan2(hx, hy) * 180) / Math.PI + 360) % 360;
+    if (manual == null) status.heading = ((Math.atan2(hx, hy) * 180) / Math.PI + 360) % 360;
   };
   const absHandler = onOrient(true);
   const relHandler = onOrient(false);
@@ -140,6 +145,17 @@ export async function startWalk(opts: {
     status,
     devicePoint: () => [round(pos.x), 0, round(pos.z)],
     addStep: step,
+    setHeading: (deg) => {
+      if (deg == null || !Number.isFinite(deg)) {
+        manual = null;
+        status.manualHeading = false;
+        if (hx || hy) status.heading = ((Math.atan2(hx, hy) * 180) / Math.PI + 360) % 360;
+        return;
+      }
+      manual = ((deg % 360) + 360) % 360;
+      status.manualHeading = true;
+      status.heading = manual;
+    },
     setJoystick: (x, y) => {
       joy.x = Number.isFinite(x) ? x : 0;
       joy.y = Number.isFinite(y) ? y : 0;

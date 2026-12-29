@@ -6,6 +6,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { AGENTS, AGENT_COLOR, AGENT_ROLE, type AirGent, type FloorPoint, type TrackingMode } from "./agents";
 import { startWalk, type WalkRuntime, type WalkStatus } from "./walkMode";
 import { Joystick } from "./Joystick";
+import { CompassDial } from "./CompassDial";
 
 const finite = (p: FloorPoint | undefined | null): p is FloorPoint => !!p && Number.isFinite(p[0]) && Number.isFinite(p[2]);
 /** Replace any broken point with the previous good one (keeps agent indices valid) and re-measure. */
@@ -443,6 +444,11 @@ export function DeployPage() {
           <div className="absolute right-4 z-10" style={{ top: "42%" }}>
             <Joystick onChange={(x, y) => walkRef.current?.setJoystick(x, y)} />
             <p className="mt-1 text-center text-[10px] text-pure-white/70">Move</p>
+          </div>
+        )}
+        {compass && (
+          <div className="absolute left-3 z-10" style={{ top: "300px" }}>
+            <CompassDial sensorHeading={w?.manualHeading ? null : w?.heading ?? null} onChange={(d) => walkRef.current?.setHeading(d)} size={100} />
           </div>
         )}
       </div>
