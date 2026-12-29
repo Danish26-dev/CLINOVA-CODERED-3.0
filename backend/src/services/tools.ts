@@ -19,6 +19,8 @@ import {
   listAvailableSlots,
   bookAppointmentIfFree,
   findActiveAppointmentForPatient,
+  listActiveAppointmentsForPatient,
+  cancelAppointmentIfActive,
   rescheduleAppointmentIfFree,
   upsertJourney,
   createEscalation,
@@ -249,9 +251,48 @@ async function bookAppointment(ctx: ToolContext, raw: unknown): Promise<ToolOutc
 // ---------------------------------------------------------------------
 // 4. reschedule_appointment
 // ---------------------------------------------------------------------
+// Which booking, when a patient has several (all optional; any combination narrows it down).
+const BookingSelector = {
+  department: z.string().min(2).max(60).optional(),
+  date: DATE.optional(),
+  time: TIME.optional(),
+  reference: z.string().min(4).max(12).optional(),
+};
+
+const describe = (a: { departmentId: string; appointmentDate: string; appointmentTime: string; appointmentId: string }) =>
+  `${a.departmentId} on ${spokenDate(a.appointmentDate)} at ${a.appointmentTime} (reference ${a.appointmentId.slice(0, 8).toUpperCase()})`;
+
+/** Finds the one active booking the caller means. With several and no way to
+ *  tell them apart, it returns the list so the assistant can ask. */
+async function pickAppointment(
+  ctx: ToolContext,
+  patientId: string,
+  sel: { department?: string; date?: string; time?: string; reference?: string },
+  action: "cancel" | "reschedule"
+): Promise<{ ok: true; appointment: Awaited<ReturnType<typeof listActiveAppointmentsForPatient>>[number] } | { ok: false; message: string }> {
+  const all = await listActiveAppointmentsForPatient(ctx.hospitalId, patientId);
+  if (all.length === 0) return { ok: false, message: `There is no active appointment on record to ${action}.` };
+  const hospital = await requireHospital(ctx);
+  const dept = sel.department ? normaliseDepartment(sel.department, hospital.departments) : null;
+  const ref = sel.reference?.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  const matches = all.filter(
+    (a) =>
+      (!ref || a.appointmentId.replace(/-/g, "").toUpperCase().startsWith(ref)) &&
+      (!dept || a.departmentId === dept) &&
+      (!sel.date || a.appointmentDate === sel.date) &&
+      (!sel.time || a.appointmentTime === sel.time)
+  );
+  const anyFilter = !!(ref || sel.department || sel.date || sel.time);
+  if (matches.length === 1) return { ok: true, appointment: matches[0] };
+  if (matches.length === 0 && anyFilter) return { ok: false, message: `I couldn't find a booking matching that. This number's active bookings are: ${all.map(describe).join("; ")}. Ask which one to ${action}.` };
+  const list = (matches.length ? matches : all).map(describe).join("; ");
+  return { ok: false, message: `This number has ${matches.length || all.length} active bookings: ${list}. Ask the caller which one to ${action} (department, date and time), then call this tool again with those details. Nothing has been changed yet.` };
+}
+
 const RescheduleArgs = z.object({
   newDate: DATE,
   newTime: TIME,
+  ...BookingSelector,
 });
 
 async function rescheduleAppointment(ctx: ToolContext, raw: unknown): Promise<ToolOutcome> {
@@ -263,8 +304,9 @@ async function rescheduleAppointment(ctx: ToolContext, raw: unknown): Promise<To
   if (!hospital.workingDays.includes(isoWeekday(args.newDate))) return { ok: false, message: `No appointments are offered on ${spokenDate(args.newDate)}.` };
   if (!hospital.appointmentSlots.includes(args.newTime)) return { ok: false, message: `${args.newTime} is not a bookable slot.` };
 
-  const existing = await findActiveAppointmentForPatient(ctx.hospitalId, patient.patientId);
-  if (!existing) return { ok: false, message: "There is no active appointment on record to reschedule.", patientId: patient.patientId };
+  const picked = await pickAppointment(ctx, patient.patientId, args, "reschedule");
+  if (!picked.ok) return { ok: false, message: picked.message, patientId: patient.patientId };
+  const existing = picked.appointment;
 
   const result = await rescheduleAppointmentIfFree(existing.appointmentId, ctx.hospitalId, args.newDate, args.newTime);
   if (!result.ok) {
@@ -287,6 +329,31 @@ async function rescheduleAppointment(ctx: ToolContext, raw: unknown): Promise<To
     patientId: patient.patientId,
     message: `Rescheduled your ${existing.departmentId} appointment from ${spokenDate(existing.appointmentDate)} at ${existing.appointmentTime} to ${spokenDate(args.newDate)} at ${args.newTime}.`,
     data: { appointmentId: existing.appointmentId, newDate: args.newDate, newTime: args.newTime },
+  };
+}
+
+// ---------------------------------------------------------------------
+// 4b. cancel_appointment
+// ---------------------------------------------------------------------
+const CancelArgs = z.object({ ...BookingSelector });
+
+async function cancelAppointment(ctx: ToolContext, raw: unknown): Promise<ToolOutcome> {
+  const args = CancelArgs.parse(raw);
+  const patient = await verifiedPatient(ctx);
+  if (!patient) return { ok: false, message: "I couldn't verify a patient record for this phone number, so I can't cancel an appointment. I'll connect you to staff." };
+  const picked = await pickAppointment(ctx, patient.patientId, args, "cancel");
+  if (!picked.ok) return { ok: false, message: picked.message, patientId: patient.patientId };
+  const a = picked.appointment;
+  const result = await cancelAppointmentIfActive(a.appointmentId, ctx.hospitalId, patient.patientId, "reception-call");
+  if (!result.ok) return { ok: false, message: "That appointment can't be cancelled (it may already be cancelled or completed).", patientId: patient.patientId };
+  await writeAuditLog({ hospitalId: ctx.hospitalId, actor: "vapi-tool:cancel_appointment", action: "appointment-cancelled", entityType: "appointment", entityId: a.appointmentId, metadata: { callId: ctx.callId, slot: `${a.appointmentDate} ${a.appointmentTime}`, department: a.departmentId } });
+  broadcast("clinova:appointment:updated", ctx.callId, ctx.hospitalId, { appointmentId: a.appointmentId, status: "cancelled", patientId: patient.patientId });
+  const remaining = await listActiveAppointmentsForPatient(ctx.hospitalId, patient.patientId);
+  return {
+    ok: true,
+    patientId: patient.patientId,
+    message: `Cancelled: ${describe(a)}.${remaining.length ? ` Still booked: ${remaining.map(describe).join("; ")}.` : " There are no other active bookings on this number."}`,
+    data: { appointmentId: a.appointmentId },
   };
 }
 
@@ -399,6 +466,7 @@ export const TOOL_HANDLERS: Record<string, Handler> = {
   get_queue_status: () => getQueueStatus(),
   get_administrative_status: (ctx) => getAdministrativeStatusTool(ctx),
   escalate_to_staff: escalateToStaff,
+  cancel_appointment: cancelAppointment,
 };
 
 /** Executes one tool, converting validation and runtime errors into a

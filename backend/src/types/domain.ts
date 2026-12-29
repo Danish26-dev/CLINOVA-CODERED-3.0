@@ -51,6 +51,9 @@ export interface Appointment {
   appointmentDate: string; // YYYY-MM-DD
   appointmentTime: string; // HH:mm, 24h
   status: AppointmentStatus;
+  /** Set when cancelled (patient app, Reception call, or staff). */
+  cancelledAt?: string | null;
+  cancelledBy?: "patient-app" | "reception-call" | "staff" | null;
   createdAt: unknown;
   updatedAt: unknown;
 }

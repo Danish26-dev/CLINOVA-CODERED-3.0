@@ -1,80 +1,109 @@
-import { useState } from "react";
-import { useAppStore } from "../../store/useAppStore";
-import { StatusPill, DemoBadge } from "../../components/ui/Badges";
-import { SecondaryButton } from "../../components/ui/Form";
-import type { Appointment } from "../../models";
+import { useMemo, useState } from "react";
+import { Search } from "lucide-react";
+import { StatusPill } from "../../components/ui/Badges";
+import { commandRequest, useCommandData, type StaffAppointment } from "../../services/commandApi";
 
+type Filter = "upcoming" | "all" | "booked" | "rescheduled" | "cancelled" | "completed";
+const FILTERS: Filter[] = ["upcoming", "all", "booked", "rescheduled", "cancelled", "completed"];
+const BY: Record<string, string> = { "patient-app": "by patient (app)", "reception-call": "by phone (Reception)", staff: "by staff" };
+
+/** Appointments booked by phone (CLINOVA Reception), from Firestore. Staff can cancel. */
 export function AppointmentsPage() {
-  const session = useAppStore((s) => s.session);
-  const appointments = useAppStore((s) => s.appointments);
-  const patients = useAppStore((s) => s.patients);
-  const hospitals = useAppStore((s) => s.hospitals);
-  const hospital = hospitals.find((h) => h.id === session.activeHospitalId);
-  const [filter, setFilter] = useState<Appointment["status"] | "all">("all");
+  const { data, error, reload } = useCommandData<{ appointments: StaffAppointment[] }>("/api/appointments", ["clinova:appointment:updated", "clinova:journey:updated", "clinova:call:completed"]);
+  const [filter, setFilter] = useState<Filter>("upcoming");
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const hospitalAppointments = appointments.filter((a) => a.hospitalId === session.activeHospitalId);
-  const filtered = filter === "all" ? hospitalAppointments : hospitalAppointments.filter((a) => a.status === filter);
+  const rows = useMemo(() => {
+    const all = data?.appointments ?? [];
+    const f = all.filter((a) => (filter === "all" ? true : filter === "upcoming" ? a.upcoming : a.status === filter));
+    const n = q.trim().toLowerCase();
+    const s = n ? f.filter((a) => [a.department, a.patientName ?? "", a.reference, a.patientPhone ?? "", a.date].some((x) => x.toLowerCase().includes(n))) : f;
+    return filter === "upcoming" ? [...s].sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)) : s;
+  }, [data, filter, q]);
 
-  const cancelLocally = (id: string) => {
-    alert(`Demo operation: appointment ${id} would be cancelled. This is a local demonstration action only.`);
+  const cancel = async (a: StaffAppointment) => {
+    if (!confirm(`Cancel ${a.department} on ${a.date} at ${a.time} for ${a.patientName ?? "this patient"}? The slot becomes free again.`)) return;
+    setBusy(a.appointmentId);
+    setNotice(null);
+    try {
+      await commandRequest("POST", `/api/appointments/${a.appointmentId}/cancel`, {});
+      setNotice(`Cancelled ${a.department} · ${a.date} ${a.time} (ref ${a.reference}).`);
+      await reload();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Could not cancel.");
+    } finally {
+      setBusy(null);
+    }
   };
+
+  const count = (f: Filter) => (data?.appointments ?? []).filter((a) => (f === "all" ? true : f === "upcoming" ? a.upcoming : a.status === f)).length;
 
   return (
     <div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold text-midnight-navy">Appointments</h1>
-        <DemoBadge label="Local Demo Operations" />
-      </div>
+      <h1 className="text-2xl font-semibold text-midnight-navy">Appointments</h1>
+      <p className="mt-1 text-sm text-secondary-text">Booked, rescheduled and cancelled by phone with CLINOVA Reception, in the patient app, or here. Updates live.</p>
+      {error && <p className="mt-4 rounded-xl bg-bright-red/5 p-3 text-sm text-bright-red">{error}</p>}
+      {notice && <p className="mt-4 rounded-xl bg-cobalt-blue/5 p-3 text-sm text-body-text">{notice}</p>}
 
-      <div className="mt-4 flex gap-2">
-        {(["all", "scheduled", "rescheduled", "cancelled", "completed"] as const).map((f) => (
-          <button
-            key={f}
-            onClick={() => setFilter(f)}
-            className={`rounded-full border px-3 py-1.5 text-xs font-semibold capitalize transition-colors ${
-              filter === f ? "border-midnight-navy bg-midnight-navy text-pure-white" : "border-cool-grey text-secondary-text"
-            }`}
-          >
-            {f}
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        {FILTERS.map((f) => (
+          <button key={f} onClick={() => setFilter(f)} className={`rounded-full px-3 py-1.5 text-xs font-semibold capitalize ${filter === f ? "bg-midnight-navy text-pure-white" : "border border-cool-grey bg-pure-white text-secondary-text"}`}>
+            {f} ({count(f)})
           </button>
         ))}
+        <label className="ml-auto flex items-center gap-2 rounded-xl border border-cool-grey bg-pure-white px-3 py-1.5">
+          <Search size={14} className="text-secondary-text" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search patient, department, reference" className="w-56 text-sm outline-none" />
+        </label>
       </div>
 
-      <div className="mt-6 overflow-x-auto rounded-2xl border border-cool-grey bg-pure-white">
+      <div className="mt-4 overflow-x-auto rounded-2xl border border-cool-grey bg-pure-white">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-cool-grey bg-soft-white text-xs font-semibold uppercase text-secondary-text">
+          <thead className="border-b border-cool-grey text-xs uppercase tracking-wide text-secondary-text">
             <tr>
               <th className="px-4 py-3">Patient</th>
               <th className="px-4 py-3">Department</th>
-              <th className="px-4 py-3">Date</th>
-              <th className="px-4 py-3">Time</th>
+              <th className="px-4 py-3">Date · time</th>
+              <th className="px-4 py-3">Reference</th>
               <th className="px-4 py-3">Status</th>
               <th className="px-4 py-3" />
             </tr>
           </thead>
           <tbody>
-            {filtered.map((apt) => {
-              const patient = patients.find((p) => p.id === apt.patientId);
-              const dept = hospital?.departments.find((d) => d.id === apt.departmentId);
-              return (
-                <tr key={apt.id} className="border-b border-cool-grey last:border-0">
-                  <td className="px-4 py-3">{patient?.displayName ?? "—"}</td>
-                  <td className="px-4 py-3">{dept?.name ?? "—"}</td>
-                  <td className="px-4 py-3">{apt.date}</td>
-                  <td className="px-4 py-3">{apt.time}</td>
-                  <td className="px-4 py-3">
-                    <StatusPill status={apt.status === "scheduled" ? "pending" : apt.status === "completed" ? "completed" : "escalated"} labelOverride={apt.status} />
-                  </td>
-                  <td className="px-4 py-3">
-                    {apt.status === "scheduled" && (
-                      <SecondaryButton onClick={() => cancelLocally(apt.id)} className="!px-3 !py-1 !text-xs">
-                        Cancel
-                      </SecondaryButton>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
+            {rows.map((a) => (
+              <tr key={a.appointmentId} className="border-b border-cool-grey/60 last:border-0">
+                <td className="px-4 py-3">
+                  <p className="font-semibold text-body-text">{a.patientName ?? "—"}</p>
+                  <p className="font-mono-clinova text-xs text-secondary-text">{a.patientPhone ?? ""}</p>
+                </td>
+                <td className="px-4 py-3 text-body-text">{a.department}</td>
+                <td className="px-4 py-3 text-body-text">{a.date} · {a.time}</td>
+                <td className="px-4 py-3 font-mono-clinova text-xs text-secondary-text">{a.reference}</td>
+                <td className="px-4 py-3">
+                  <StatusPill status={a.status === "cancelled" ? "escalated" : a.upcoming ? "active" : a.status === "completed" ? "completed" : "pending"} labelOverride={a.status === "booked" && !a.upcoming ? "past" : a.status} />
+                  {a.status === "cancelled" && a.cancelledBy && <p className="mt-1 text-[11px] text-secondary-text">{BY[a.cancelledBy] ?? a.cancelledBy}</p>}
+                </td>
+                <td className="px-4 py-3 text-right">
+                  {a.upcoming && (
+                    <button disabled={busy === a.appointmentId} onClick={() => cancel(a)} className="rounded-lg border border-bright-red/40 px-3 py-1 text-xs font-semibold text-bright-red disabled:opacity-50">
+                      {busy === a.appointmentId ? "Cancelling…" : "Cancel"}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {!data && !error && (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-sm text-secondary-text">Loading appointments…</td>
+              </tr>
+            )}
+            {data && rows.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-sm text-secondary-text">No appointments match.</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

@@ -13,6 +13,7 @@ import { journeyNavigationRouter } from "./routes/journeyNavigation.js";
 import { spatialEventsHandler } from "./routes/spatialEvents.js";
 import { airgentAppRouter, uploadAgentPhoto } from "./routes/airgentApp.js";
 import { patientPortalRouter } from "./routes/patientPortal.js";
+import { commandDataRouter } from "./routes/commandData.js";
 import { attachRealtimeServer } from "./services/realtime.js";
 import { rateLimit } from "./middleware/rateLimit.js";
 import { ensureHospitalSeed, ensureKnowledgeSeed } from "./services/domainStore.js";
@@ -61,6 +62,7 @@ app.use("/api", callsRouter);
 app.use("/api", journeyNavigationRouter);
 app.use("/api", airgentAppRouter);
 app.use("/api", patientPortalRouter);
+app.use("/api", commandDataRouter);
 registerVapiWebhookRoute();
 app.use("/api/vapi", vapiWebhookRouter);
 

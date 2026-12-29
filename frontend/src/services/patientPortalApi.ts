@@ -14,7 +14,7 @@ export interface PortalAppointment {
   upcoming: boolean;
 }
 export interface PortalMe {
-  hospital: { hospitalId: string; name: string };
+  hospital: { hospitalId: string; name: string; receptionNumbers: string[]; openingHours: string | null };
   patient: { name: string | null; firstName: string | null; phone: string; last4: string };
   appointments: PortalAppointment[];
   visitBookings: Array<{ appointmentId: string; reference: string; department: string; date: string; time: string; patientInitial: string | null }>;
@@ -57,6 +57,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const patientPortalApi = {
   login: (phone: string, pin: string) => call<{ token: string; expiresAt: string; patient: { name: string | null; phone: string } }>("POST", "/api/patient/login", { phone, pin }),
   me: () => call<PortalMe>("GET", "/api/patient/me"),
+  cancel: (appointmentId: string) => call<{ ok: true }>("POST", `/api/patient/appointments/${encodeURIComponent(appointmentId)}/cancel`, {}),
   logout: () => call<{ ok: true }>("POST", "/api/patient/logout").catch(() => undefined),
 };
 

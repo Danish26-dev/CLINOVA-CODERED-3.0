@@ -16,7 +16,8 @@ import { z } from "zod";
 import { requireFirestore } from "./calls.js";
 import { rateLimit } from "../middleware/rateLimit.js";
 import { DEMO_HOSPITAL_ID, isKnownHospital } from "../services/hospital.js";
-import { findPatientByPhone, getHospital, getJourney, getPatient, writeAuditLog } from "../services/domainStore.js";
+import { cancelAppointmentIfActive, findPatientByPhone, getHospital, getJourney, getPatient, writeAuditLog } from "../services/domainStore.js";
+import { broadcast } from "../services/realtime.js";
 import { AGENTS } from "../services/airgents.js";
 import type { Appointment, Patient, PatientJourney } from "../types/domain.js";
 
@@ -124,7 +125,7 @@ patientPortalRouter.get("/patient/me", meLimiter, requireFirestore, async (req, 
       .sort((a, b) => (a.upcoming === b.upcoming ? (a.upcoming ? `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`) : `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)) : a.upcoming ? -1 : 1));
     const digits = patient.verifiedPhone.replace(/\D/g, "");
     res.json({
-      hospital: { hospitalId, name: hospital?.name ?? hospitalId },
+      hospital: { hospitalId, name: hospital?.name ?? hospitalId, receptionNumbers: hospital?.phoneNumbers ?? [], openingHours: hospital?.operatingHours ?? null },
       patient: { name: patient.name, firstName: patient.name?.trim().split(/\s+/)[0] ?? null, phone: mask(digits), last4: digits.slice(-4) },
       appointments,
       // In the shape the AirGent check-in (ARRIVA) uses, so the app can hand over directly.
@@ -135,6 +136,25 @@ patientPortalRouter.get("/patient/me", meLimiter, requireFirestore, async (req, 
     });
   } catch (err) {
     console.error("[patient-portal] me failed:", err instanceof Error ? err.message : err);
+    res.status(500).json({ error: "internal_error" });
+  }
+});
+
+/** Patient cancels one of their own upcoming appointments. */
+patientPortalRouter.post("/patient/appointments/:appointmentId/cancel", meLimiter, requireFirestore, async (req, res) => {
+  try {
+    const s = await sessionFrom(req);
+    if (!s) return void res.status(401).json({ error: "session_expired", message: "Please log in again." });
+    const id = String(req.params.appointmentId ?? "");
+    if (!/^[A-Za-z0-9-]{8,80}$/.test(id)) return void res.status(400).json({ error: "invalid_id" });
+    const r = await cancelAppointmentIfActive(id, s.hospitalId, s.patient.patientId, "patient-app");
+    if (!r.ok) return void res.status(r.reason === "appointment_not_found" ? 404 : 409).json({ error: r.reason, message: r.reason === "appointment_not_found" ? "That booking wasn't found on your number." : "That booking is already cancelled or completed." });
+    const a = r.appointment;
+    await writeAuditLog({ hospitalId: s.hospitalId, actor: "patient-portal", action: "appointment-cancelled", entityType: "appointment", entityId: a.appointmentId, metadata: { slot: `${a.appointmentDate} ${a.appointmentTime}`, department: a.departmentId } });
+    broadcast("clinova:appointment:updated", a.appointmentId, s.hospitalId, { appointmentId: a.appointmentId, status: "cancelled", patientId: s.patient.patientId });
+    res.json({ ok: true, appointment: { appointmentId: a.appointmentId, department: a.departmentId, date: a.appointmentDate, time: a.appointmentTime, status: a.status } });
+  } catch (err) {
+    console.error("[patient-portal] cancel failed:", err instanceof Error ? err.message : err);
     res.status(500).json({ error: "internal_error" });
   }
 });
