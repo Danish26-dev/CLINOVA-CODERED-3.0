@@ -7,7 +7,6 @@ import {
   Route as RouteIcon,
   MapPinned,
   Sparkles,
-  Map as MapIcon,
   CalendarClock,
   Headset,
   AlertTriangle,
@@ -16,10 +15,9 @@ import {
   LogOut,
   Menu,
   X,
-  RotateCcw,
 } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
-import { DemoBadge } from "../../components/ui/Badges";
+import { useCommandData } from "../../services/commandApi";
 
 const NAV_ITEMS = [
   { to: "/hospital/command", label: "Overview", icon: LayoutGrid, end: true },
@@ -28,7 +26,6 @@ const NAV_ITEMS = [
   { to: "/hospital/command/journeys", label: "Patient Journeys", icon: RouteIcon },
   { to: "/hospital/command/deploy-airgents", label: "Deploy AirGents", icon: Sparkles },
   { to: "/hospital/command/spatial-studio", label: "Spatial Studio", icon: MapPinned },
-  { to: "/hospital/command/spatial", label: "Spatial Atlas (demo)", icon: MapIcon },
   { to: "/hospital/command/appointments", label: "Appointments", icon: CalendarClock },
   { to: "/hospital/command/call-centre", label: "Call Centre", icon: Headset },
   { to: "/hospital/command/escalations", label: "Escalations", icon: AlertTriangle },
@@ -42,20 +39,15 @@ export function CommandLayout() {
   const session = useAppStore((s) => s.session);
   const hospitals = useAppStore((s) => s.hospitals);
   const logout = useAppStore((s) => s.logout);
-  const resetDemoData = useAppStore((s) => s.resetDemoData);
 
   const activeHospital = hospitals.find((h) => h.id === session.activeHospitalId);
+  // The real hospital record (Firestore) names the dashboard.
+  const { data: real } = useCommandData<{ hospital: { name: string } }>("/api/hospital", [], 300_000);
+  const hospitalName = real?.hospital.name ?? activeHospital?.name ?? null;
 
   const handleLogout = () => {
     logout();
     navigate("/login");
-  };
-
-  const handleReset = () => {
-    if (confirm("Reset all demonstration data? This restores the seeded hospital, AirGents, journeys and staff.")) {
-      resetDemoData();
-      navigate("/hospital/command");
-    }
   };
 
   const sidebarContent = (
@@ -64,12 +56,8 @@ export function CommandLayout() {
         <a href="/" className="font-heading text-lg font-bold tracking-tight text-pure-white">
           CLINOVA<span className="text-bright-red">.</span>
         </a>
-        {activeHospital && (
-          <p className="mt-2 truncate text-xs text-pure-white/60">{activeHospital.name}</p>
-        )}
-        <div className="mt-2">
-          <DemoBadge />
-        </div>
+        {hospitalName && <p className="mt-2 truncate text-xs text-pure-white/60">{hospitalName}</p>}
+        <span className="mt-2 inline-block rounded-full bg-cobalt-blue/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-pure-white">Live system</span>
       </div>
 
       <nav className="flex-1 space-y-0.5 px-3">
@@ -97,13 +85,6 @@ export function CommandLayout() {
       </nav>
 
       <div className="space-y-1 border-t border-pure-white/10 px-3 py-4">
-        <button
-          onClick={handleReset}
-          className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-pure-white/70 transition-colors hover:bg-pure-white/5 hover:text-pure-white"
-        >
-          <RotateCcw size={17} />
-          Demo Reset
-        </button>
         <button
           onClick={handleLogout}
           className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-pure-white/70 transition-colors hover:bg-pure-white/5 hover:text-pure-white"

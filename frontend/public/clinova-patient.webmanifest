@@ -1,0 +1,13 @@
+{
+  "name": "CLINOVA Patient",
+  "short_name": "CLINOVA",
+  "description": "Your CLINOVA appointments and your AirGents at the hospital",
+  "id": "/patient/",
+  "start_url": "/patient/home",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#021861",
+  "theme_color": "#021861",
+  "icons": [{ "src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

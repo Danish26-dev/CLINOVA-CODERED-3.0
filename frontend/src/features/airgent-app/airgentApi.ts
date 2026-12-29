@@ -1,4 +1,4 @@
-import type { AirGent, Deployment, FloorPoint } from "./agents";
+import type { AirGent, Deployment, FloorPoint, TrackingMode } from "./agents";
 
 const API = import.meta.env.VITE_BACKEND_URL || "";
 
@@ -41,7 +41,7 @@ export function operatorApi(token: string) {
     session: () => req<DeploySession>("GET", "/api/deploy-session", h),
     details: (body: { destinationName?: string | null; gps?: Deployment["gps"] }) => req<{ ok: true }>("POST", "/api/deploy-session/details", h, body),
     photo: (agent: AirGent, blob: Blob) => req<{ ok: true }>("PUT", `/api/deploy-session/photos/${agent}`, h, undefined, blob),
-    deploy: (body: { path: FloorPoint[]; agents: Array<{ agent: AirGent; pointIndex: number }>; destinationName: string | null; gps: Deployment["gps"] }) =>
+    deploy: (body: { path: FloorPoint[]; agents: Array<{ agent: AirGent; pointIndex: number }>; destinationName: string | null; gps: Deployment["gps"]; trackingMode: TrackingMode }) =>
       req<{ deployment: Deployment & { pointCount: number } }>("POST", "/api/deploy-session/deploy", h, body),
   };
 }
@@ -77,5 +77,7 @@ export const visitApi = {
     req<{ booking: CheckedIn["booking"] | null; deployment: Deployment | null; journey: { activeAgent?: AirGent | null } }>("GET", "/api/visit-session", { "x-journey-token": token }),
   reached: (token: string, agent: AirGent, distanceM: number) =>
     req<{ message: string; duplicate: boolean }>("POST", "/api/visit-session/agent-reached", { "x-journey-token": token }, { agent, distanceM }),
+  interaction: (token: string, agent: AirGent, question: string, answer: string) =>
+    req<{ ok: true }>("POST", "/api/visit-session/agent-interaction", { "x-journey-token": token }, { agent, question: question.slice(0, 160), answer: answer.slice(0, 120) }),
   photoUrl: (hospitalId: string, deploymentId: string, agent: AirGent) => `${API}/api/visit/${encodeURIComponent(hospitalId)}/photos/${encodeURIComponent(deploymentId)}/${agent}`,
 };

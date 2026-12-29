@@ -22,6 +22,8 @@ export const AGENT_ROLE: Record<AirGent, string> = {
 export const AGENT_RADIUS_M = 5.08;
 
 export type FloorPoint = [number, number, number];
+/** "ar": ARCore camera tracking. "compass": steps + compass, for phones without ARCore. */
+export type TrackingMode = "ar" | "compass";
 
 export interface Deployment {
   deploymentId: string;
@@ -32,5 +34,6 @@ export interface Deployment {
   agents: Array<{ agent: AirGent; position: FloorPoint | null; pointIndex: number | null; hasPhoto: boolean }>;
   path: FloorPoint[];
   pathLengthM: number;
+  trackingMode?: TrackingMode;
   deployedAt?: string | null;
 }

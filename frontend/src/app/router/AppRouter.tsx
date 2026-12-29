@@ -36,8 +36,8 @@ import { SettingsPage } from "../../features/command/SettingsPage";
 import { PatientHomePage } from "../../features/patients/PatientHomePage";
 import { PatientAppointmentsPage } from "../../features/patients/PatientAppointmentsPage";
 import { PatientJourneyPage } from "../../features/patients/PatientJourneyPage";
-import { PatientNavigationPage } from "../../features/patients/PatientNavigationPage";
 import { PatientReceptionPage } from "../../features/patients/PatientReceptionPage";
+import { PatientVisitPage } from "../../features/patients/PatientVisitPage";
 
 // spatial mapping PWA
 import { MobileSpatialMappingPage } from "../../features/spatial-studio/MobileSpatialMappingPage";
@@ -118,7 +118,7 @@ export function AppRouter() {
           <Route path="/patient/home" element={<PatientHomePage />} />
           <Route path="/patient/appointments" element={<PatientAppointmentsPage />} />
           <Route path="/patient/journey" element={<PatientJourneyPage />} />
-          <Route path="/patient/navigation" element={<PatientNavigationPage />} />
+          <Route path="/patient/navigation" element={<PatientVisitPage />} />
           <Route path="/patient/reception" element={<PatientReceptionPage />} />
           <Route path="/patient/profile" element={<PatientHomePage />} />
         </Route>

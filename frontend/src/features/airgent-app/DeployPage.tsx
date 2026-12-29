@@ -3,7 +3,24 @@ import { useParams, useSearchParams, Link } from "react-router-dom";
 import { Camera, Check, MapPin, Pause, Play, Square, RotateCcw } from "lucide-react";
 import * as THREE from "three";
 import { AgentAvatar } from "./AgentAvatar";
-import { AGENTS, AGENT_COLOR, AGENT_ROLE, type AirGent, type FloorPoint } from "./agents";
+import { AGENTS, AGENT_COLOR, AGENT_ROLE, type AirGent, type FloorPoint, type TrackingMode } from "./agents";
+import { startWalk, type WalkRuntime, type WalkStatus } from "./walkMode";
+import { Joystick } from "./Joystick";
+import { CompassDial } from "./CompassDial";
+
+const finite = (p: FloorPoint | undefined | null): p is FloorPoint => !!p && Number.isFinite(p[0]) && Number.isFinite(p[2]);
+/** Replace any broken point with the previous good one (keeps agent indices valid) and re-measure. */
+function sanitizePath(points: FloorPoint[]): { points: FloorPoint[]; lengthM: number } {
+  let last: FloorPoint = [0, 0, 0];
+  let lengthM = 0;
+  const out = points.map((p, i) => {
+    const q: FloorPoint = finite(p) ? [p[0], Number.isFinite(p[1]) ? p[1] : 0, p[2]] : last;
+    if (i > 0) lengthM += Math.hypot(q[0] - last[0], q[2] - last[2]);
+    last = q;
+    return q;
+  });
+  return { points: out, lengthM };
+}
 import { operatorApi, AppApiError, type DeploySession } from "./airgentApi";
 import { animateAgent, arSupported, buildPath, createAgent, disposeGroup, startAr, waitForElement, type AgentObject, type ArRuntime } from "./arScene";
 import { compressPhoto, isInstalledApp, openInChromeHref, setupPwa, speak } from "./pwa";
@@ -47,6 +64,13 @@ export function DeployPage() {
   const stopRequested = useRef(false);
   const [arInfo, setArInfo] = useState<{ tracking: boolean; frames: number; trackedFrames: number; seconds: number; space: string; error: string | null } | null>(null);
   const installed = isInstalledApp();
+  // "compass" = camera + steps + compass, for phones without ARCore.
+  const [mode, setMode] = useState<TrackingMode>("compass");
+  const walkRef = useRef<WalkRuntime | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [walkInfo, setWalkInfo] = useState<WalkStatus | null>(null);
+  const currentPoint = (): FloorPoint | null => rtRef.current?.devicePoint() ?? walkRef.current?.devicePoint() ?? null;
 
   // The drawing is saved on the phone as you go, so leaving AR (Stop, back button,
   // or Android closing the camera) always lands on Review with Deploy, never loses the path.
@@ -62,7 +86,10 @@ export function DeployPage() {
 
   useEffect(() => {
     setupPwa();
-    arSupported().then(setArOk);
+    arSupported().then((ok) => {
+      setArOk(ok);
+      setMode(ok ? "ar" : "compass");
+    });
     let live = true;
     api
       .session()
@@ -77,11 +104,12 @@ export function DeployPage() {
         try {
           const d = JSON.parse(localStorage.getItem(draftKey) ?? "null") as { points: FloorPoint[]; placements: Placement[]; lengthM: number } | null;
           if (d && s.deployment.status === "DRAFT" && d.points?.length && d.placements?.length) {
-            pointsRef.current = d.points;
+            const clean = sanitizePath(d.points);
+            pointsRef.current = clean.points;
             placementsRef.current = d.placements;
-            lengthRef.current = d.lengthM ?? 0;
+            lengthRef.current = clean.lengthM;
             setPlacements(d.placements);
-            setStats({ points: d.points.length, lengthM: d.lengthM ?? 0 });
+            setStats({ points: clean.points.length, lengthM: clean.lengthM });
             setPhase("review");
           }
         } catch {
@@ -144,6 +172,7 @@ export function DeployPage() {
   }, []);
 
   const addPoint = (p: FloorPoint, force = false) => {
+    if (!finite(p)) return;
     const pts = pointsRef.current;
     const last = pts[pts.length - 1];
     if (last) {
@@ -197,6 +226,7 @@ export function DeployPage() {
     void api.details({ destinationName: destination || null }).catch(() => undefined);
     setPhase("ar");
     if (simulate) return;
+    if (mode === "compass") return startCompass();
     try {
       const overlay = await waitForElement(overlayRef); // the overlay must be in the DOM before AR starts
       rtRef.current = await startAr({
@@ -218,9 +248,43 @@ export function DeployPage() {
     }
   };
 
+  const startCompass = async () => {
+    try {
+      await waitForElement(overlayRef);
+      walkRef.current = await startWalk({
+        video: videoRef.current!,
+        canvas: canvasRef.current!,
+        scene: () => ({
+          path: pointsRef.current,
+          placements: placementsRef.current,
+          agents: placementsRef.current.map((p) => ({ agent: p.agent, position: pointsRef.current[p.pointIndex] })).filter((a) => a.position),
+        }),
+        onFrame: (rt) => {
+          if (recRef.current === "recording") addPoint(rt.devicePoint());
+          const t = performance.now();
+          if (t - lastInfo.current > 300) {
+            lastInfo.current = t;
+            setStats({ points: pointsRef.current.length, lengthM: lengthRef.current });
+            setWalkInfo({ ...rt.status });
+            if (dirty.current) {
+              dirty.current = false;
+              saveDraft();
+            }
+          }
+        },
+        onEnd: () => {
+          walkRef.current = null;
+        },
+      });
+    } catch (e) {
+      setPhase("setup");
+      setNotice(e instanceof Error ? e.message : "Could not open the camera.");
+    }
+  };
+
   const start = () => {
-    const rt = rtRef.current;
-    const p: FloorPoint = rt ? rt.devicePoint() : [0, 0, 0];
+    walkRef.current?.reset(); // ARRIVA's spot is the origin
+    const p: FloorPoint = currentPoint() ?? [0, 0, 0];
     pointsRef.current = [p];
     recRef.current = "recording";
     setRec("recording");
@@ -246,12 +310,13 @@ export function DeployPage() {
     setPhase("review");
     const rt = rtRef.current;
     if (rt) setTimeout(() => rt.end(), 50);
+    walkRef.current?.end();
   };
   const nextAgent = AGENTS.find((a) => !placements.some((p) => p.agent === a)) ?? null;
   const placeNext = () => {
     if (!nextAgent) return;
     const pts = pointsRef.current;
-    const at = rtRef.current ? rtRef.current.devicePoint() : pts[pts.length - 1];
+    const at = currentPoint() ?? pts[pts.length - 1];
     addPoint(at, true); // every agent gets its own point, even if the phone hasn't moved
     placeAgent(nextAgent, pointsRef.current.length - 1, pointsRef.current[pointsRef.current.length - 1]);
   };
@@ -293,7 +358,9 @@ export function DeployPage() {
     setSaving(true);
     setNotice(null);
     try {
-      await api.deploy({ path: pointsRef.current, agents: placements.map((p) => ({ agent: p.agent, pointIndex: p.pointIndex })), destinationName: destination || null, gps });
+      const clean = sanitizePath(pointsRef.current);
+      pointsRef.current = clean.points;
+      await api.deploy({ path: clean.points, agents: placements.map((p) => ({ agent: p.agent, pointIndex: p.pointIndex })), destinationName: destination || null, gps, trackingMode: mode });
       clearDraft();
       setPhase("done");
     } catch (e) {
@@ -303,39 +370,57 @@ export function DeployPage() {
     }
   };
 
+  // Close the camera if the page is left while drawing.
+  useEffect(() => () => walkRef.current?.end(), []);
+
   // ---------------- render ----------------
   if (error) return <Shell><p className="rounded-2xl bg-bright-red/10 p-5 text-sm text-bright-red">{error}</p><Link to="/app/" className="mt-4 block text-sm text-pure-white/70 underline">Back</Link></Shell>;
   if (!session) return <Shell><p className="text-sm text-pure-white/70">Opening deployment…</p></Shell>;
 
   if (phase === "ar") {
+    const compass = mode === "compass" && !simulate;
+    const w = walkInfo;
     return (
-      <div ref={overlayRef} className="fixed inset-0 z-50 flex flex-col justify-between bg-transparent p-4 text-pure-white" style={{ background: simulate ? "#0B1020" : "transparent" }}>
-        <div className="flex items-start justify-between gap-2">
+      <div ref={overlayRef} className="fixed inset-0 z-50 flex flex-col justify-between p-4 text-pure-white" style={{ background: simulate ? "#0B1020" : compass ? "#000" : "transparent" }}>
+        {compass && (
+          <>
+            <video ref={videoRef} playsInline muted autoPlay className="absolute inset-0 h-full w-full object-cover" />
+            <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+          </>
+        )}
+        <div className="relative z-10 flex items-start justify-between gap-2">
           <div className="rounded-2xl bg-black/60 px-4 py-2">
             <p className="text-xs font-bold uppercase tracking-wide">{rec === "recording" ? "● Drawing" : rec === "paused" ? "Paused" : "Ready"}{simulate && " · SIMULATION"}</p>
             <p className="text-sm">{stats.lengthM.toFixed(1)} m · {placements.length}/5 agents</p>
-            {arInfo && !arInfo.tracking && <p className="mt-1 text-xs font-semibold text-amber-300">Finding the floor… move the phone slowly side to side</p>}
-            {arInfo && <p className="mt-1 text-[10px] text-pure-white/60">AR {arInfo.tracking ? "tracking" : "not tracking"} · {arInfo.trackedFrames}/{arInfo.frames} tracked · {arInfo.space}{installed ? " · app" : " · tab"}{arInfo.error ? ` · ${arInfo.error}` : ""}</p>}
+            {!compass && arInfo && !arInfo.tracking && <p className="mt-1 text-xs font-semibold text-amber-300">Finding the floor… move the phone slowly side to side</p>}
+            {!compass && arInfo && <p className="mt-1 text-[10px] text-pure-white/60">AR {arInfo.tracking ? "tracking" : "not tracking"} · {arInfo.trackedFrames}/{arInfo.frames} tracked · {arInfo.space}{installed ? " · app" : " · tab"}{arInfo.error ? ` · ${arInfo.error}` : ""}</p>}
+            {compass && w && (
+              <>
+                {w.heading == null && <p className="mt-1 text-xs font-semibold text-amber-300">Waiting for the compass… wave the phone in a figure 8</p>}
+                <p className="mt-1 text-[10px] text-pure-white/70">
+                  {w.steps} steps · compass {w.compass}{w.heading != null ? ` ${Math.round(w.heading)}°` : ""} · camera {w.camera ? "on" : "off"}{w.motion ? "" : " · no step sensor"}{w.error ? ` · ${w.error}` : ""}
+                </p>
+              </>
+            )}
           </div>
           <button onClick={stop} className="rounded-full bg-black/55 px-4 py-2 text-xs font-semibold">Exit</button>
         </div>
-        {arInfo && arInfo.trackedFrames === 0 && arInfo.seconds > 6 ? (
-          <div className="mx-auto max-w-sm rounded-2xl bg-black/80 p-4 text-sm">
-            <p className="font-bold text-amber-300">The camera picture isn't reaching CLINOVA</p>
-            <p className="mt-1 text-xs text-pure-white/80">Chrome started AR but ARCore sends no camera image, so nothing can be tracked. This is a phone setting, not your path.</p>
-            <ol className="mt-2 list-decimal space-y-1 pl-4 text-xs">
-              {installed && <li>You're in the installed app. AR works best in a normal Chrome tab: <a className="font-semibold underline" href={openInChromeHref()}>open in Chrome</a>.</li>}
-              <li>Close other apps that use the camera (camera app, WhatsApp/Meet calls).</li>
-              <li>Settings → Apps → Google Play Services for AR → Permissions → Camera: Allow; Storage/Battery: no restrictions.</li>
-              <li>Chrome → ⋮ → Settings → Site settings → Camera and AR: allow this site.</li>
-              <li>Test the phone here: <a className="font-semibold underline" href="/app/ar-test">CLINOVA AR test</a>.</li>
-            </ol>
-            <p className="mt-2 text-[11px] text-pure-white/60">Your progress is saved. Press Stop to go to Review.</p>
+        {!compass && arInfo && arInfo.trackedFrames === 0 && arInfo.seconds > 6 ? (
+          <div className="relative z-10 mx-auto max-w-sm rounded-2xl bg-black/80 p-4 text-sm">
+            <p className="font-bold text-amber-300">ARCore isn't tracking on this phone</p>
+            <p className="mt-1 text-xs text-pure-white/80">Press Stop, then choose <b>Compass mode</b> on the setup screen. It works on any phone.</p>
+            {installed && <p className="mt-2 text-xs">Or try AR in a normal Chrome tab: <a className="font-semibold underline" href={openInChromeHref()}>open in Chrome</a>.</p>}
           </div>
         ) : (
-          rec === "idle" && <p className="mx-auto max-w-xs rounded-2xl bg-black/55 p-3 text-center text-sm">Stand where you took ARRIVA's photo, facing the same way. Wait for "tracking", press Start, then walk the path slowly.</p>
+          rec === "idle" && (
+            <p className="relative z-10 mx-auto max-w-xs rounded-2xl bg-black/55 p-3 text-center text-sm">
+              {compass
+                ? "Stand where you took ARRIVA's photo and hold the phone upright, camera facing where you walk. Press Start, then walk at a normal pace."
+                : "Stand where you took ARRIVA's photo, facing the same way. Wait for \"tracking\", press Start, then walk the path slowly."}
+            </p>
+          )
         )}
-        <div className="space-y-3">
+        <div className="relative z-10 space-y-3">
           {rec !== "idle" && nextAgent && (
             <button onClick={placeNext} disabled={rec !== "recording"} className="flex w-full items-center gap-3 rounded-2xl bg-pure-white/95 p-3 text-left text-midnight-navy disabled:opacity-50">
               <AgentAvatar agent={nextAgent} size={44} />
@@ -345,17 +430,30 @@ export function DeployPage() {
               </span>
             </button>
           )}
-          <div className="flex justify-center gap-3">
+          <div className="flex items-center justify-center gap-3">
             {rec === "idle" && <BigButton onClick={start} color="#14B8A6" icon={<Play size={22} />} label="Start" />}
             {rec === "recording" && <BigButton onClick={pause} color="#F59E0B" icon={<Pause size={22} />} label="Pause" />}
             {rec === "paused" && <BigButton onClick={resume} color="#14B8A6" icon={<Play size={22} />} label="Resume" />}
             {rec !== "idle" && <BigButton onClick={stop} color="#DE1110" icon={<Square size={20} />} label="Stop" />}
+            {compass && rec === "recording" && (
+              <button onClick={() => walkRef.current?.addStep()} className="h-14 rounded-full bg-black/60 px-4 text-xs font-semibold">+1 step</button>
+            )}
           </div>
         </div>
+        {compass && (
+          <div className="absolute right-4 z-10" style={{ top: "42%" }}>
+            <Joystick onChange={(x, y) => walkRef.current?.setJoystick(x, y)} />
+            <p className="mt-1 text-center text-[10px] text-pure-white/70">Move</p>
+          </div>
+        )}
+        {compass && (
+          <div className="absolute left-3 z-10" style={{ top: "300px" }}>
+            <CompassDial sensorHeading={w?.manualHeading ? null : w?.heading ?? null} onChange={(d) => walkRef.current?.setHeading(d)} size={100} />
+          </div>
+        )}
       </div>
     );
   }
-
   if (phase === "done") {
     return (
       <Shell>
@@ -438,13 +536,20 @@ export function DeployPage() {
       </Section>
 
       <Section n={4} title="Draw the path in the camera">
-        {arOk === false && !simulate && <p className="mb-2 rounded-xl bg-bright-red/15 p-3 text-xs">AR isn't available here. Use Chrome on an Android phone with Google Play Services for AR.</p>}
-        {installed && !simulate && (
+        <div className="mb-3 grid grid-cols-2 gap-2">
+          {(["compass", "ar"] as const).map((m) => (
+            <button key={m} disabled={m === "ar" && arOk === false} onClick={() => setMode(m)} className={`rounded-xl p-3 text-left text-xs disabled:opacity-40 ${mode === m ? "bg-pure-white text-midnight-navy" : "bg-pure-white/10"}`}>
+              <span className="block text-sm font-semibold">{m === "compass" ? "Compass mode" : "AR mode"}</span>
+              {m === "compass" ? "Any phone: camera + steps + compass" : arOk === false ? "Needs ARCore (not on this phone)" : "ARCore phones: most precise"}
+            </button>
+          ))}
+        </div>
+        {installed && !simulate && mode === "ar" && (
           <p className="mb-2 rounded-xl bg-amber-500/20 p-3 text-xs">
             You're in the installed app. On some phones the AR camera stays black here. <a className="font-semibold underline" href={openInChromeHref()}>Open this page in Chrome</a> for the camera step.
           </p>
         )}
-        <button disabled={!ready || (arOk === false && !simulate)} onClick={openCamera} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-pure-white py-4 text-sm font-semibold text-midnight-navy disabled:opacity-40">
+        <button disabled={!ready} onClick={openCamera} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-pure-white py-4 text-sm font-semibold text-midnight-navy disabled:opacity-40">
           <Camera size={18} /> Open camera
         </button>
         {!ready && <p className="mt-1 text-xs text-pure-white/60">Choose the destination and take ARRIVA's photo first.</p>}

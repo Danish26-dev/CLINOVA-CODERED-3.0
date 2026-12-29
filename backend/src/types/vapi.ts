@@ -29,6 +29,11 @@ export interface VapiCall {
   customer?: {
     number?: string;
   };
+  /** Live call control (controlUrl) and listen URLs. Capability URLs: never log or store. */
+  monitor?: {
+    controlUrl?: string;
+    listenUrl?: string;
+  };
 }
 
 /** One entry of message.toolCallList (Vapi "tool-calls" server message).

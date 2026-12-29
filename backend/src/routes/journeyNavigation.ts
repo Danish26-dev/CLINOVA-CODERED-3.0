@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { requireStaff, requireFirestore, hospitalScope } from "./calls.js";
 import { rateLimit } from "../middleware/rateLimit.js";
-import { getJourney, getPatient, listJourneys, findActiveAppointmentForPatient } from "../services/domainStore.js";
+import { getJourney, getPatient, listJourneys, appointmentForJourney } from "../services/domainStore.js";
 import {
   JourneyError,
   confirmArrival,
@@ -59,7 +59,7 @@ journeyNavigationRouter.get("/journeys", ...staff, async (req, res) => {
     const journeys = await listJourneys(hospitalId, Number(req.query.limit) || 50);
     const rows = await Promise.all(
       journeys.map(async (j) => {
-        const [patient, appointment] = await Promise.all([getPatient(hospitalId, j.patientId), findActiveAppointmentForPatient(hospitalId, j.patientId)]);
+        const [patient, appointment] = await Promise.all([getPatient(hospitalId, j.patientId), appointmentForJourney(j)]);
         return { ...publicJourney(j), patientName: patient?.name ?? null, appointment: appointment ? { departmentId: appointment.departmentId, date: appointment.appointmentDate, time: appointment.appointmentTime, status: appointment.status } : null };
       })
     );
@@ -157,7 +157,7 @@ async function patientJourney(req: Request, res: Response): Promise<PatientJourn
 journeyNavigationRouter.get("/patient-journey", patientLimiter, requireFirestore, async (req, res) => {
   const j = await patientJourney(req, res);
   if (!j) return;
-  const [patient, appointment] = await Promise.all([getPatient(j.hospitalId, j.patientId), findActiveAppointmentForPatient(j.hospitalId, j.patientId)]);
+  const [patient, appointment] = await Promise.all([getPatient(j.hospitalId, j.patientId), appointmentForJourney(j)]);
   res.json({
     journey: publicJourney(j),
     patientFirstName: patient?.name?.split(" ")[0] ?? null,

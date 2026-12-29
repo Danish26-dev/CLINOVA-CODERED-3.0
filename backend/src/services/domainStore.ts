@@ -54,7 +54,7 @@ export async function ensureHospitalSeed(hospitalId: string): Promise<void> {
     name: "CLINOVA Demo Hospital",
     phoneNumbers: [],
     address: null,
-    departments: ["General Medicine", "Cardiology", "Orthopaedics", "Paediatrics", "Diagnostics"],
+    departments: ["General Medicine", "Cardiology", "Orthopaedics", "Gynaecology", "Paediatrics", "Diagnostics"],
     operatingHours: "Mon-Sat 08:00-20:00",
     supportedLanguages: ["en", "hi", "kn"],
     appointmentSlots: ["09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "12:00", "14:00", "14:30", "15:00", "15:30", "16:00", "16:30"],
@@ -204,6 +204,62 @@ export async function findActiveAppointmentForPatient(hospitalId: string, patien
     .get();
   if (snap.empty) return null;
   return snap.docs[0].data() as Appointment;
+}
+
+/** The booking this visit is about: the one the patient checked in for (journey.appointmentId)
+ *  if it's still active, else their latest active booking. */
+export async function appointmentForJourney(j: { hospitalId: string; patientId: string; appointmentId?: string | null }): Promise<Appointment | null> {
+  if (j.appointmentId) {
+    const a = await getAppointment(j.appointmentId);
+    if (a && a.patientId === j.patientId && a.hospitalId === j.hospitalId && ["booked", "rescheduled"].includes(a.status)) return a;
+  }
+  return findActiveAppointmentForPatient(j.hospitalId, j.patientId);
+}
+
+/** All active (booked / rescheduled) appointments of one patient, soonest first. */
+export async function listActiveAppointmentsForPatient(hospitalId: string, patientId: string): Promise<Appointment[]> {
+  const snap = await fs().collection(APPOINTMENTS).where("hospitalId", "==", hospitalId).where("patientId", "==", patientId).get();
+  return snap.docs
+    .map((d) => d.data() as Appointment)
+    .filter((a) => a.status === "booked" || a.status === "rescheduled")
+    .sort((a, b) => `${a.appointmentDate} ${a.appointmentTime}`.localeCompare(`${b.appointmentDate} ${b.appointmentTime}`));
+}
+
+/** Every appointment of a hospital (staff view), newest date first. */
+export async function listAppointments(hospitalId: string): Promise<Appointment[]> {
+  const snap = await fs().collection(APPOINTMENTS).where("hospitalId", "==", hospitalId).get();
+  return snap.docs.map((d) => d.data() as Appointment).sort((a, b) => `${b.appointmentDate} ${b.appointmentTime}`.localeCompare(`${a.appointmentDate} ${a.appointmentTime}`));
+}
+
+export async function listPatients(hospitalId: string): Promise<Patient[]> {
+  const snap = await fs().collection(PATIENTS).where("hospitalId", "==", hospitalId).get();
+  return snap.docs.map((d) => d.data() as Patient);
+}
+
+/** Cancel an active appointment. When `patientId` is given, the appointment must
+ *  belong to that patient (patient app / phone); staff pass null. Frees the slot. */
+export async function cancelAppointmentIfActive(
+  appointmentId: string,
+  hospitalId: string,
+  patientId: string | null,
+  cancelledBy: "patient-app" | "reception-call" | "staff"
+): Promise<{ ok: true; appointment: Appointment } | { ok: false; reason: "appointment_not_found" | "appointment_not_active" }> {
+  const ref = fs().collection(APPOINTMENTS).doc(appointmentId);
+  return fs().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const a = snap.exists ? (snap.data() as Appointment) : null;
+    if (!a || a.hospitalId !== hospitalId || (patientId && a.patientId !== patientId)) return { ok: false, reason: "appointment_not_found" } as const;
+    if (a.status !== "booked" && a.status !== "rescheduled") return { ok: false, reason: "appointment_not_active" } as const;
+    const next = { status: "cancelled" as const, cancelledAt: new Date().toISOString(), cancelledBy, updatedAt: FieldValue.serverTimestamp() };
+    tx.set(ref, next, { merge: true });
+    return { ok: true, appointment: { ...a, ...next } as Appointment } as const;
+  });
+}
+
+export type HospitalConfigPatch = Partial<Pick<Hospital, "name" | "departments" | "appointmentSlots" | "workingDays" | "operatingHours" | "escalationContact" | "supportedLanguages" | "address" | "phoneNumbers">>;
+export async function updateHospitalConfig(hospitalId: string, patch: HospitalConfigPatch): Promise<Hospital | null> {
+  await fs().collection(HOSPITALS).doc(hospitalId).set({ ...patch, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  return getHospital(hospitalId);
 }
 
 export async function rescheduleAppointmentIfFree(
@@ -426,7 +482,7 @@ export async function ensureKnowledgeSeed(hospitalId: string): Promise<void> {
       hospitalId,
       title: "Departments",
       category: "departments",
-      content: "Departments available: General Medicine, Cardiology, Orthopaedics, Paediatrics, and Diagnostics.",
+      content: "Departments available: General Medicine, Cardiology, Orthopaedics, Gynaecology, Paediatrics, and Diagnostics.",
       source: "seed:operations-desk",
       approved: true,
       version: 1,

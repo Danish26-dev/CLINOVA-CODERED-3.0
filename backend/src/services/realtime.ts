@@ -23,7 +23,8 @@ export type ClinovaEventType =
   | "clinova:journey:updated"
   | "clinova:navix:route"
   | "clinova:spatial:event"
-  | "clinova:airgents:deployed";
+  | "clinova:airgents:deployed"
+  | "clinova:appointment:updated";
 
 export interface ClinovaEventEnvelope<TPayload = Record<string, unknown>> {
   eventId: string;

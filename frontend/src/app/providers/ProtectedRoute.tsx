@@ -1,6 +1,7 @@
 import { Navigate } from "react-router-dom";
 import type { ReactNode } from "react";
 import { useAppStore, type UserRole } from "../../store/useAppStore";
+import { patientToken } from "../../services/patientPortalApi";
 
 /**
  * Client-side role gate for this frontend-only prototype. This is NOT real
@@ -11,8 +12,13 @@ import { useAppStore, type UserRole } from "../../store/useAppStore";
 export function ProtectedRoute({ role, children }: { role: UserRole; children: ReactNode }) {
   const session = useAppStore((s) => s.session);
 
+  // Patients also need a real session from /api/patient/login (phone + PIN);
+  // the backend checks that token on every request.
+  if (role === "patient" && !patientToken.get()) {
+    return <Navigate to="/patient/connect" replace />;
+  }
   if (session.role !== role) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={role === "patient" ? "/patient/connect" : "/login"} replace />;
   }
 
   return <>{children}</>;
