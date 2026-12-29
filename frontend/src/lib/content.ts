@@ -172,5 +172,6 @@ export const NAV_LINKS = [
   { label: "AirGents", href: "/airgents" },
   { label: "How It Works", href: "#how-it-works" },
   { label: "Safety", href: "#safety" },
+  { label: "Pricing", href: "#pricing" },
   { label: "About", href: "#about" },
 ];

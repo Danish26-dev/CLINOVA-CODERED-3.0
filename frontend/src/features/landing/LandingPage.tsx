@@ -8,6 +8,7 @@ import { Journey } from "../../components/journey/Journey";
 import { Safety } from "../../components/safety/Safety";
 import { Command } from "../../components/command/Command";
 import { ClosingCta } from "../../components/footer/ClosingCta";
+import { Pricing } from "../../components/pricing/Pricing";
 
 export function LandingPage() {
   return (
@@ -21,6 +22,7 @@ export function LandingPage() {
       <Journey />
       <Safety />
       <Command />
+      <Pricing />
       <ClosingCta />
     </>
   );
